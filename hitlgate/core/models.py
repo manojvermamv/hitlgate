@@ -55,6 +55,21 @@ class Option:
         return bool(self.url)
 
 
+BUTTON_LABEL_LIMIT = 64
+
+
+def validate_labels(options: tuple[Option, ...]) -> None:
+    seen = set()
+    for option in options:
+        label = option.label.strip() or option.id.strip()
+        if not label or len(label) > BUTTON_LABEL_LIMIT:
+            raise ValueError(f"button labels must contain 1 to {BUTTON_LABEL_LIMIT} characters")
+        displayed = " ".join(label.casefold().split())
+        if displayed in seen:
+            raise ValueError("button labels must be distinct")
+        seen.add(displayed)
+
+
 APPROVE = Option("approve", "Approve")
 DENY = Option("deny", "Deny")
 

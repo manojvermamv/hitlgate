@@ -72,3 +72,16 @@ def test_oversize_custom_actions_never_fall_back_to_last(gateway):
     assert not gateway.pending()
     req = gateway.submit("Short", ["hold", "deploy"])
     assert build_keyboard(req, "demo", "demo", False) == []
+
+
+def test_long_source_is_never_silently_aliased(gateway):
+    with pytest.raises(ValueError, match="source"):
+        gateway.submit("Deploy?", source="s"*65, idempotency_key="job")
+    assert not gateway.pending()
+
+
+@pytest.mark.parametrize("labels", [("x"*65, "Deny"), ("Proceed", " proceed ")])
+def test_button_labels_must_remain_distinguishable(gateway, labels):
+    with pytest.raises(ValueError, match="label"):
+        gateway.submit("Deploy?", [Option("approve", labels[0]), Option("deny", labels[1])])
+    assert not gateway.pending()

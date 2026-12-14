@@ -31,6 +31,7 @@ from .core.models import (
     Request,
     Status,
     new_id,
+    validate_labels,
 )
 from .core.render import SAFE_LIMIT, fits, render, render_closed, render_deny_only
 from .core.store import DuplicateRequest, Store, StoreProtocol, fingerprint_of
@@ -56,7 +57,9 @@ def normalise_options(options: Sequence[Option] | Sequence[str] | None) -> tuple
     ids = [o.id for o in out]
     if len(set(ids)) != len(ids):
         raise ValueError(f"duplicate option ids: {ids}")
-    return tuple(out)
+    result = tuple(out)
+    validate_labels(result)
+    return result
 
 
 def _safe_limit(transport: Any) -> int:
@@ -219,7 +222,9 @@ class Gateway:
         timeout = float(self.settings.default_timeout if timeout is None else timeout)
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be finite and positive")
-        source = (source or "default")[:64]
+        source = source or "default"
+        if len(source) > 64:
+            raise ValueError("source must be at most 64 characters")
         kind_enum = kind if isinstance(kind, Kind) else Kind(kind)
         context_dict = dict(context or {})
 

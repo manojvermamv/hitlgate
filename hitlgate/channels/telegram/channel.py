@@ -77,11 +77,18 @@ class TelegramChannel:
             return
         if not self.capabilities.can_edit_message:
             return
-        self.api.edit_message_text(
-            int(request.chat_id),
-            int(request.message_id),
-            close_body(request, decision, text),
-        )
+        self._edit_decision(request.id, request.chat_id, request.message_id,
+                            close_body(request, decision, text))
+
+    def _edit_decision(self, request_id: str | None, chat_id: int, message_id: int,
+                       text: str) -> None:
+        self.api.edit_message_text(chat_id, message_id, text)
+        # A fast executor may have updated the message while this edit was in flight.
+        latest = self.store.get(request_id) if request_id else None
+        if latest and latest.decision and latest.outcome is not None:
+            current = close_body(latest, latest.decision)
+            if current != text:
+                self.api.edit_message_text(chat_id, message_id, current)
 
     def send_text(
         self,
@@ -157,7 +164,7 @@ class TelegramChannel:
         if result.chat_text and chat_id:
             self.send_text(result.chat_text, chat_id=chat_id)
         if result.replace_text and chat_id and message_id:
-            self.api.edit_message_text(int(chat_id), int(message_id), result.replace_text)
+            self._edit_decision(result.request_id, int(chat_id), int(message_id), result.replace_text)
 
     # -- mode management ----------------------------------------------------
 

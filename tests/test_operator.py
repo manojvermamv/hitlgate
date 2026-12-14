@@ -125,3 +125,41 @@ def test_conflict_log_explains_one_listener(settings, caplog):
     stop.is_set.side_effect = [False, True]
     poll_forever(channel, stop)
     assert "one listener" in caplog.text and "--submit" in caplog.text
+
+
+def test_late_callback_edit_preserves_reported_outcome(settings):
+    from test_update_handler import callback_update, make_store_request
+    from hitlgate import handle_update
+
+    api = RecordingApi()
+    store = Store(settings.db_path)
+    channel = TelegramChannel(settings, store, api=api)
+    req, token = make_store_request(store)
+    result = handle_update(callback_update(settings.secret, token, 0),
+                           settings=settings, store=store)
+    gateway = Gateway(settings, transport=channel)
+    gateway.record_outcome(req.id, {"ok": True})
+    channel.apply(result.press, callback_id="cb", chat_id=111, message_id=55)
+    assert "Execution succeeded" in api.edits[-1]["text"]
+
+
+def test_outcome_reported_while_edit_in_flight(settings):
+    from test_update_handler import callback_update, make_store_request
+    from hitlgate import handle_update
+
+    api = RecordingApi()
+    store = Store(settings.db_path)
+    channel = TelegramChannel(settings, store, api=api)
+    req, token = make_store_request(store)
+    result = handle_update(callback_update(settings.secret, token, 0),
+                           settings=settings, store=store)
+    edit = api.edit_message_text
+
+    def delayed_edit(chat_id, message_id, text):
+        if "Execution unreported" in text:
+            store.record_outcome(req.id, {"ok": False})
+        return edit(chat_id, message_id, text)
+
+    with patch.object(api, "edit_message_text", delayed_edit):
+        channel.apply(result.press, callback_id="cb", chat_id=111, message_id=55)
+    assert "Execution failed" in api.edits[-1]["text"]

@@ -18,7 +18,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from .channels.base import ChannelError
+from .channels.base import ChannelError, DeliveryUncertain
 from .config import ConfigError, Settings
 from .core.audit import AuditLog
 from .core.handle import PressEvent, PressResult, TextEvent, handle_press, handle_text
@@ -298,11 +298,15 @@ class Gateway:
         )
         try:
             self.transport.send(request, token, text, can_approve)
-        except Exception:
+        except Exception as exc:
             if waiter is not None:
                 self._unregister(request.id)
-            self.store.close(request.id, Action.CANCEL, at=self.clock(), reason="send failed")
-            self.audit.write(request.id, "send_failed", source=source)
+            uncertain = isinstance(exc, DeliveryUncertain)
+            event = "delivery_uncertain" if uncertain else "send_failed"
+            self.store.close(request.id, Action.CANCEL, at=self.clock(), reason=event)
+            self.audit.write(request.id, event, source=source)
+            if uncertain:
+                raise DeliveryUncertain(str(exc), request.id) from exc
             raise
         return request, waiter, timeout
 

@@ -528,7 +528,7 @@ class Store:
         payload = (
             decision.to_dict()
             if decision
-            else Decision(status=target, at=at, request_id=request_id).to_dict()
+            else Decision(status=target, at=at, request_id=request_id, reason=reason or None).to_dict()
         )
         with self._connection() as conn:
             cur = conn.execute(

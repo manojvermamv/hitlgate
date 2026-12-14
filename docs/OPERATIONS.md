@@ -38,6 +38,17 @@ Use a process supervisor to restart the listener after a reboot. While it is run
 - **Approved, execution unreported** — Check the executor before retrying. The operation might have succeeded, failed or never started. The trusted executor calls `client.record_outcome(id, {"ok": True})` on known success or uses `False` for a known failure. Telegram edits are best effort. The database is authoritative.
 - **Duplicate execution risk** — Matching retries can share a decision. Use one executor or deduplicate the operation at its destination. Build the prompt from the exact target and immutable inputs the executor uses. Anyone with direct credentials can act independently of this library.
 
+## Recover from uncertain delivery
+
+If a send times out after transmission, Telegram may already have displayed it. The bot cannot edit an unconfirmed message without its message ID. Older clients, manual retries and external retry policies can still create duplicate prompts.
+
+1. Stop the job on CLI exit 1 or Python `DeliveryUncertain`. For an approval or question, read the request ID from stderr or `exc.request_id`. Plain messages and media have no approval request ID.
+2. Run `hitl get "$id"` against the same database. If the request is cancelled with reason `delivery_uncertain`, ignore any stale buttons or reply instructions. A late tap cannot reopen it. If a decision won the race, check the executor before doing anything else.
+3. If you still need approval after confirming cancellation, submit a fresh request with a new operation key. Reusing the original key returns the stored request, including any cancellation. It does not resend. Compare request IDs when similar prompts appear.
+4. For a crash or storage error that leaves a request open, check the job and explicitly cancel the old request before replacing it. If the cancellation loses a race, read the decision again.
+
+For messages, photos and documents the client retries connection setup and pool failures, with at most three attempts total. A Telegram 429 can also be retried after the requested delay. Delays above 30 seconds are reported to the caller without an early retry. Read and write failures after a possible send stop immediately. This trades occasional manual recovery for fewer duplicate prompts.
+
 ## Upgrade from 0.2.0
 
 1. Drain or cancel existing prompts, stop writers and back up the database with SQLite's backup facility. Upgrade listener and callers together. The SQLite store adds `confirm_option` on open. Historical audit events remain verifiable with their original, narrower coverage.

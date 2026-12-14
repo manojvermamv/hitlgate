@@ -2,7 +2,7 @@
 
 No aiogram, no telethon. ``sendMessage``, ``editMessageText``,
 ``answerCallbackQuery``, ``getUpdates``, and the webhook management calls.
-Retries are bounded and only for transport errors and 429s.
+Message creation retries only before transmission or after a rate rejection.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import httpx
 
 from ...config import Settings
 from ...core.logs import redact_text
-from ..base import ChannelError
+from ..base import ChannelError, DeliveryUncertain
 
 log = logging.getLogger("hitlgate.telegram")
 
@@ -41,34 +41,50 @@ class BotApi:
         return f"{self.settings.api_base}/bot{self.settings.bot_token}/{method}"
 
     def call(self, method: str, payload: dict[str, Any] | None = None, timeout: float = 30.0):
-        last: Exception | None = None
-        for attempt in range(MAX_ATTEMPTS):
+        return self._post(method, timeout, json=payload or {})
+
+    def _post(self, method: str, timeout: float, **body: Any):
+        creates_message = method in {"sendMessage", "sendPhoto", "sendDocument"}
+        uncertain = f"Delivery uncertain for {method}. Telegram may have received the message."
+        for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                response = self._client.post(self._url(method), json=payload or {}, timeout=timeout)
+                response = self._client.post(self._url(method), timeout=timeout, **body)
             except httpx.HTTPError as exc:
-                last = exc
-                time.sleep(min(2**attempt, 5))
+                before_send = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                if creates_message and not before_send:
+                    raise DeliveryUncertain(uncertain) from exc
+                if attempt == MAX_ATTEMPTS:
+                    raise ChannelError(f"{method}: {type(exc).__name__} after {attempt} attempts") from exc
+                time.sleep(2 ** (attempt - 1))
                 continue
 
             if response.status_code == 429:
-                retry_after = _retry_after(response)
-                log.warning("telegram 429 on %s, retrying in %ss", method, retry_after)
-                time.sleep(min(retry_after, 30))
+                delay = _retry_after(response)
+                if attempt == MAX_ATTEMPTS or delay > 30:
+                    raise ChannelError(f"{method}: rate limited, retry after {delay}s")
+                log.warning("telegram 429 on %s, retrying in %ss", method, delay)
+                time.sleep(delay)
                 continue
 
+            if creates_message and (response.status_code == 408 or response.is_server_error):
+                raise DeliveryUncertain(uncertain)
             try:
                 data = response.json()
-            except ValueError as exc:
-                raise ChannelError(
-                    f"{method}: non-JSON response ({response.status_code})"
-                ) from exc
-
-            if not data.get("ok"):
-                description = data.get("description") or response.text[:200]
-                raise ChannelError(f"{method}: {redact_text(description)}")
-            return data.get("result")
-
-        raise ChannelError(f"{method}: giving up after {MAX_ATTEMPTS} attempts ({last})")
+            except ValueError:
+                data = None
+            if not isinstance(data, dict) or not isinstance(data.get("ok"), bool):
+                if creates_message and not response.is_client_error:
+                    raise DeliveryUncertain(uncertain)
+                raise ChannelError(f"{method}: invalid response ({response.status_code})")
+            if not response.is_success or not data["ok"]:
+                description = data.get("description") or f"HTTP {response.status_code}"
+                raise ChannelError(f"{method}: {redact_text(str(description))}")
+            result = data.get("result")
+            if creates_message:
+                message_id = result.get("message_id") if isinstance(result, dict) else None
+                if type(message_id) is not int or message_id <= 0:
+                    raise DeliveryUncertain(uncertain)
+            return result
 
     # -- messages -----------------------------------------------------------
 
@@ -87,8 +103,7 @@ class BotApi:
         if keyboard:
             payload["reply_markup"] = {"inline_keyboard": keyboard}
         result = self.call("sendMessage", payload)
-        message_id = (result or {}).get("message_id")
-        return int(message_id) if message_id else None
+        return result["message_id"]
 
     def edit_message_text(
         self,
@@ -161,40 +176,8 @@ class BotApi:
                 key: json.dumps(value) if isinstance(value, dict) else str(value)
                 for key, value in payload.items()
             }
-            result = self._call_files(method, data, {field: (path.name, path.read_bytes())})
-        message_id = (result or {}).get("message_id")
-        return int(message_id) if message_id else None
-
-    def _call_files(self, method: str, data: dict[str, str], files: dict[str, Any]):
-        last: Exception | None = None
-        for attempt in range(MAX_ATTEMPTS):
-            try:
-                response = self._client.post(
-                    self._url(method), data=data, files=files, timeout=60.0
-                )
-            except httpx.HTTPError as exc:
-                last = exc
-                time.sleep(min(2**attempt, 5))
-                continue
-
-            if response.status_code == 429:
-                retry_after = _retry_after(response)
-                log.warning("telegram 429 on %s, retrying in %ss", method, retry_after)
-                time.sleep(min(retry_after, 30))
-                continue
-
-            try:
-                payload = response.json()
-            except ValueError as exc:
-                raise ChannelError(
-                    f"{method}: non-JSON response ({response.status_code})"
-                ) from exc
-            if not payload.get("ok"):
-                description = payload.get("description") or response.text[:200]
-                raise ChannelError(f"{method}: {redact_text(description)}")
-            return payload.get("result")
-
-        raise ChannelError(f"{method}: giving up after {MAX_ATTEMPTS} attempts ({last})")
+            result = self._post(method, 60.0, data=data, files={field: (path.name, path.read_bytes())})
+        return result["message_id"]
 
     def answer_callback(self, callback_id: str | None, text: str, alert: bool = False) -> None:
         if not callback_id:
@@ -265,6 +248,6 @@ class BotApi:
 def _retry_after(response: httpx.Response) -> int:
     try:
         payload = response.json()
-        return int((payload.get("parameters") or {}).get("retry_after", 1))
+        return max(1, int((payload.get("parameters") or {}).get("retry_after", 1)))
     except Exception:  # noqa: BLE001
         return 1

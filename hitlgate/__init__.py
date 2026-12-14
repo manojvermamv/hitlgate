@@ -14,6 +14,7 @@ from .channels.base import (
     Capabilities,
     Channel,
     ChannelError,
+    DeliveryUncertain,
     InteractiveChannel,
     PressResult,
 )
@@ -37,6 +38,7 @@ __all__ = [
     "Capabilities",
     "Channel",
     "ChannelError",
+    "DeliveryUncertain",
     "Client",
     "ConfigError",
     "Decision",

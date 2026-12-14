@@ -72,8 +72,7 @@ already terminal — a duplicate tap, a replayed webhook or a second process can
 change it. **The store is the source of truth; the in-memory `threading.Event` is
 only a wake-up.**
 
-Terminal states never move. That single invariant is what makes double taps,
-retried webhooks and crash-restart-replay harmless.
+Terminal states never move. The request can be decided once even if Telegram delivers the same update more than once. This guarantee does not cover outbound delivery or execution by the caller.
 
 ---
 
@@ -220,11 +219,7 @@ Other properties:
 
 ## 6. Concurrency
 
-- **Two waiters, one request.** Only the creating process registers an Event. A
-  second process that joins an idempotent retry registers its own Event; because
-  that Event will never be set in its process, `_wait` also re-reads the row
-  every 0.5 s and returns as soon as the row is terminal. The decision is never
-  lost because the row says so.
+- **Two waiters, one request.** Each process can register a local event. Waiters also read the shared row every 0.5 seconds so they can observe decisions made by other processes.
 - **One consumer per bot token.** Telegram permits a single `getUpdates`
   consumer while polling. Two processes polling the same token get `409
   Conflict`; run one gateway process (it can serve many callers) rather than two
@@ -236,7 +231,7 @@ Other properties:
   thread and `expire_due()` every second on another. Both are daemons and both
   swallow-and-log so a transient Telegram 5xx never kills the process.
 - **SQLite.** WAL, `busy_timeout=5000`, short-lived connections. Writes are
-  single statements or an explicit `BEGIN IMMEDIATE` for the event chain.
+  single statements or an explicit `BEGIN IMMEDIATE` transaction. For an inbound update, `processing_update` commits the claim, state transition and event together. Polling saves its next offset after commit. A crash between commit and the offset write can replay the update safely. Chat feedback is best effort.
 - **MemoryStore.** One `RLock`; its check-and-set is the in-process equivalent
   of the SQL conditional write. It is not shared between processes.
 
@@ -246,8 +241,10 @@ Other properties:
 
 | Failure | What happens |
 |---|---|
-| `sendMessage` fails after 3 tries | Request is cancelled in the store, audit says `send_failed`, the exception reaches the caller. Nothing hangs. |
-| Telegram 429 | Honour `retry_after` (capped at 30 s), then retry. |
+| Connection setup or pool failure | Up to three attempts total with one- and two-second backoff. |
+| Telegram 429 | Wait for `parameters.retry_after` (default one second). Stop when out of attempts or the delay exceeds 30 seconds. |
+| Invalid credentials or explicit send rejection | Raise `ChannelError` without retrying the rejection. An open prompt is cancelled and audited as `send_failed`. |
+| Read/write failure, HTTP 408 or 5xx, or missing confirmation during a send | Raise `DeliveryUncertain` without resending. Cancel any still-open prompt and audit `delivery_uncertain`. A concurrent terminal decision remains final. |
 | Edit fails after a decision | Log warning, keep the decision. Editing is cosmetic. |
 | Poller dies | Thread logs and restarts the loop with exponential backoff. |
 | Reaper dies | Thread logs and continues. |
@@ -255,11 +252,11 @@ Other properties:
 | Two processes decide at once | `UPDATE ... WHERE status='open'` — one wins, the other gets "Already resolved." |
 | Telegram retries a webhook | `claim_update` says "seen"; `200` returned, no second decision. |
 | Webhook secret missing/wrong | `401`/`403` before parsing; nothing is recorded. |
-| Human never answers | `expired`, option `deny`, exit code 4 from the CLI. |
+| Human never answers | `expired`, approval false, CLI exit 4. A shorter local wait also exits 4 but leaves the request open. |
 | Bad/forged callback | Refused before any DB access. |
-| Prompt too long | Deny only, with an explanation. |
+| Prompt too long | Deny only when available. Oversized typed questions and prompts without denial fail before sending. |
 
-The default answer to every uncertainty is **no**.
+The send policy covers `sendMessage`, `sendPhoto` and `sendDocument`, including multipart uploads. Other Bot API calls retain bounded transport retries. A message ID is needed to match typed replies or edit the prompt. If the response is lost, the original message can remain visible. See [operator recovery](docs/OPERATIONS.md#recover-from-uncertain-delivery).
 
 ---
 
@@ -269,7 +266,7 @@ The default answer to every uncertainty is **no**.
   `capabilities` (see `channels/base.py`). Console, Slack or email adapters need
   no core change. Add `parse_event`/`apply` to use the shared runners.
 - **New store**: implement `StoreProtocol` (see `stores/base.py`) with atomic
-  `decide` and `claim_update`. SQLite and memory are the shipped backends;
+  `decide` and a `processing_update` context that commits the claim with the decision. SQLite and memory are the shipped backends;
   Postgres/Redis/DynamoDB/D1 are the planned ones.
 - **New decision shape**: `Option` carries `id`, `label`, `popup`, `alert`,
   `confirm`, `url` and `value`. `ask_text` is the same call with `input_type`.

@@ -80,6 +80,16 @@ class ChannelError(Exception):
     """The channel could not deliver. The gateway fails loudly, not silently."""
 
 
+class DeliveryUncertain(ChannelError):
+    """A send may have reached the recipient even though confirmation was lost."""
+
+    def __init__(self, message: str, request_id: str | None = None) -> None:
+        self.request_id = request_id
+        if request_id:
+            message += f" Check with hitl get {request_id} before retrying."
+        super().__init__(message)
+
+
 TransportError = ChannelError
 
 
@@ -98,6 +108,7 @@ __all__ = [
     "Capabilities",
     "Channel",
     "ChannelError",
+    "DeliveryUncertain",
     "InteractiveChannel",
     "PressResult",
     "Sent",

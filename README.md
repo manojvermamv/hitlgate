@@ -47,7 +47,7 @@ Approve, deny, custom buttons, a clock. **Timeout means no.** An unanswered prom
 <td width="33%" valign="top">
 
 **🔒 Fails closed**<br>
-Timeout, wrong person, stale button, forged callback, oversized prompt, bad signature: all become **no**.
+An expired request cannot authorize anything. Invalid taps leave the decision unchanged. Oversized requests allow only denial or fail before sending.
 
 </td>
 <td width="33%" valign="top">
@@ -305,14 +305,20 @@ Exit codes are the contract:
 
 | Code | Meaning |
 |---:|---|
-| `0` | Explicit approval, a typed answer, or successful submission with `--submit` |
+| `0` | Explicit approval, a typed answer, or a new or existing request ID from `--submit` |
 | `1` | Runtime / delivery error |
 | `2` | Bad usage or configuration |
 | `3` | Any button choice except `approve` |
 | `4` | Request expired or local wait ended |
 | `5` | Cancelled |
 
-Gate CI only with button-based approvals. A delivery failure exits 1. A local wait can exit 4 while the request remains open. See [operations and migration](docs/OPERATIONS.md).
+Gate CI only with button-based approvals. A local wait can exit 4 while the request remains open.
+
+### If Telegram delivery is uncertain
+
+If Telegram receives a prompt but its response is lost, sending again can create two visible prompts. hitlgate stops sending after an ambiguous failure. The CLI exits 1 and prints the request ID and a `hitl get` command to stderr. Check the saved state and the job before starting another request.
+
+Python callers can catch `DeliveryUncertain`, a subclass of `ChannelError`. For a prompt, `exc.request_id` identifies the original request. An open request is cancelled with reason `delivery_uncertain`. A decision already recorded by another process is preserved. A stale Telegram message can remain visible. See [delivery recovery](docs/OPERATIONS.md#recover-from-uncertain-delivery).
 
 ---
 
@@ -381,10 +387,10 @@ Webhook rules that are enforced, not documented-and-hoped:
 
 - `X-Telegram-Bot-Api-Secret-Token` is compared in constant time **before** the body is parsed. Missing → `401`, wrong → `403`.
 - `update_id` is claimed atomically, so a Telegram retry never decides twice.
-- Every callback is answered, including ignored and replayed callbacks.
+- The runner attempts to acknowledge valid callbacks, including replays, after the database commit.
 - Ignored and committed updates return `200`. Failed transactions return `503` for retry.
 - `https://` is required before `setWebhook` is called.
-- No sleeps, no polling loop, no blocking work inside the handler.
+- Callback acknowledgements and message edits can wait on Telegram. A failed edit leaves the recorded decision intact.
 
 Both modes feed one pure function:
 
@@ -419,7 +425,7 @@ store = open_store("data/hitl.sqlite")   # SQLite
 store = open_store(":memory:")           # MemoryStore
 ```
 
-A store is the only place that decides who won a race. `decide()` is a conditional `UPDATE … WHERE status = 'open'`; `claim_update()` is an atomic insert. Exactly one caller wins, even across threads, processes and Telegram retries.
+SQLite commits the update claim, conditional decision and event together. Only one decision can win. Multiple callers can observe it, so the executor must prevent duplicate execution.
 
 ---
 
@@ -499,6 +505,7 @@ pytest
 - tokens: randomness, HMAC round-trip, flipped index, swapped token, wrong secret, garbage;
 - store: idempotency per source, conditional decide, expiry, cancel, tamper detection in the event chain, concurrent double press;
 - memory store: same contract as SQLite, first-writer-wins claims;
+- delivery: pre-send retries, rate limits, lost responses, stale prompts and CLI error reporting;
 - gateway: approve, deny, timeout-is-deny, non-allow-listed user, assigned user, wrong chat, double press, press after expiry, cancel, idempotent retry, oversized → deny-only, a decision made by another process, empty allow-list;
 - typed decisions: text replies, popup/alert, confirm-to-press, option values, URL buttons, channel text budgets, chunking, media dispatch;
 - updated handler: recorded Telegram fixtures, forged callbacks, replay dedupe, typed replies, expiry, unknown users;

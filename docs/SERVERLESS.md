@@ -101,6 +101,8 @@ request = hitl.submit("Deploy?", timeout=900)
 d = hitl.wait_for(request.id, timeout=900)
 ```
 
+An inbound webhook retry replays an update ID. An outbound send with a lost response is different. On `DeliveryUncertain`, persist the request ID from the exception and check the stored state before invoking the job again. Use the same stable idempotency key for automatic retries of the same operation. See [delivery recovery](OPERATIONS.md#recover-from-uncertain-delivery).
+
 From the CLI:
 
 ```bash
@@ -117,7 +119,7 @@ a store both can reach:
 
 | Store | Shared across processes? | Use for |
 |---|---|---|
-| `Store` (SQLite file) | Yes, on one machine / mounted volume | CLI, daemon, single container |
+| `Store` (SQLite file) | Yes, on one host with local storage | CLI, daemon, single container |
 | `MemoryStore` | **No** | Tests, demos, one-shot handlers |
 | Postgres / Redis / DynamoDB / D1 | Yes | Planned; implement `StoreProtocol` |
 
@@ -143,14 +145,12 @@ Resources:
           HITL_ALLOWED_USERS: "123456789"
           HITL_SECRET: !Ref HitlSecret
           HITL_WEBHOOK_SECRET: !Ref WebhookSecret
-          HITL_DB: /mnt/hitl/hitl.sqlite
+          HITL_DB: /tmp/hitl.sqlite  # isolated demo only
 ```
 
 - Warm containers reuse one `TelegramWebhook`, so setup happens once.
-- `/tmp` is per-instance. Use it only for a single-instance demo; for real
-  approvals mount EFS at `/mnt/hitl`, or wait for a network store.
-- The caller that waits must share the same filesystem, or use `get`/`wait_for`
-  against a store it can reach.
+- `/tmp` is per-instance and ephemeral. Separate invocations can see different databases. SQLite on EFS is unsupported.
+- For durable approvals, use a shared transactional store implementation or run the listener and waiter on [one host](OPERATIONS.md).
 - A Function URL must be public; the secret header is the authentication.
 
 ## 5. Vercel
@@ -200,8 +200,7 @@ export default {
 `hitlgate.serverless.cloudflare.handle(...)` runs the same core with a memory
 store, for a smoke test in a Python-capable runtime. It is not a durable
 deployment. D1 support means implementing `StoreProtocol` with conditional
-writes (`INSERT ... ON CONFLICT DO NOTHING` for `claim_update`, an atomic
-`UPDATE ... WHERE status='open'` for `decide`).
+writes and a `processing_update` context that commits the update claim, decision and event together.
 
 ## 7. Docker / any ASGI host
 

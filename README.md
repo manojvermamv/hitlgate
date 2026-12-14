@@ -589,7 +589,7 @@ hitlgate/
 
 ## License
 
-MIT. See [NOTICE.md](NOTICE.md) for borrowed files and upstream licenses.
+MIT, the full text is in [LICENSE](LICENSE). See [NOTICE.md](NOTICE.md) for borrowed files and upstream licenses.
 
 Telegram is a trademark of Telegram FZ-LLC. This project is not affiliated with or endorsed by Telegram. It talks to the public Bot API only.
 

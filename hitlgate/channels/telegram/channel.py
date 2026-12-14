@@ -1,0 +1,224 @@
+"""Telegram as a channel: deliver, rewrite, answer callbacks, poll or webhook.
+
+The class has no decision logic. Presses go to ``on_press`` (the gateway, or the
+default ``core.handle`` handler when there is no blocking caller) and typed
+replies go to ``on_text``.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Sequence
+from typing import Any
+
+from ...config import Settings
+from ...core.audit import AuditLog
+from ...core.handle import (
+    PressResult,
+    press_handler,
+    text_handler,
+)
+from ...core.models import Decision, Option, Request
+from ...core.render import chunk
+from ...core.store import StoreProtocol
+from ..base import Capabilities, ChannelError
+from .api import BotApi
+from .parse import callback_id as _callback_id
+from .parse import message_location, parse_event
+from .render import build_keyboard, close_body, link_keyboard
+
+TELEGRAM_CAPABILITIES = Capabilities(
+    max_text_length=4096,
+    max_buttons=100,
+    callback_data_limit=64,
+    can_edit_message=True,
+    supports_text_reply=True,
+    supports_url_buttons=True,
+)
+
+
+class TelegramChannel:
+    name = "telegram"
+    capabilities = TELEGRAM_CAPABILITIES
+
+    def __init__(
+        self,
+        settings: Settings,
+        store: StoreProtocol,
+        *,
+        api: BotApi | None = None,
+        on_press: Any = None,
+        on_text: Any = None,
+        audit: AuditLog | None = None,
+    ) -> None:
+        settings.require_telegram()
+        self.settings = settings
+        self.store = store
+        self.api = api or BotApi(settings)
+        self.audit = audit
+        self.on_press = on_press or press_handler(settings, store, audit)
+        self.on_text = on_text or text_handler(settings, store, audit)
+
+    # -- Channel protocol ---------------------------------------------------
+
+    def send(self, request: Request, token: str, text: str, can_approve: bool) -> None:
+        chat_id = request.chat_id or self.settings.default_chat
+        if chat_id is None:
+            raise ChannelError("no chat to send to: set HITL_CHAT_ID or HITL_ALLOWED_USERS")
+        keyboard = build_keyboard(
+            request, self.settings.secret, token, can_approve, self.capabilities
+        )
+        message_id = self.api.send_message(int(chat_id), text, keyboard=keyboard)
+        if message_id:
+            self.store.set_message_ref(request.id, int(chat_id), message_id)
+
+    def close(self, request: Request, decision: Decision, text: str) -> None:
+        if not request.message_id or not request.chat_id:
+            return
+        if not self.capabilities.can_edit_message:
+            return
+        self.api.edit_message_text(
+            int(request.chat_id),
+            int(request.message_id),
+            close_body(request, decision, text),
+        )
+
+    def send_text(
+        self,
+        text: str,
+        chat_id: int | None = None,
+        buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
+    ) -> None:
+        target = chat_id or self.settings.default_chat
+        if target is None:
+            raise ChannelError("no chat to send to: set HITL_CHAT_ID or HITL_ALLOWED_USERS")
+        keyboard = _flatten_buttons(buttons)
+        parts = chunk(text)
+        for index, part in enumerate(parts):
+            self.api.send_message(
+                int(target),
+                part,
+                keyboard=keyboard if index == len(parts) - 1 else None,
+            )
+
+    def send_photo(
+        self,
+        photo: str,
+        caption: str = "",
+        chat_id: int | None = None,
+        buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
+    ) -> None:
+        target = self._media_target(chat_id)
+        self.api.send_photo(
+            target, photo, caption=caption, keyboard=_flatten_buttons(buttons)
+        )
+
+    def send_document(
+        self,
+        document: str,
+        caption: str = "",
+        chat_id: int | None = None,
+        buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
+    ) -> None:
+        target = self._media_target(chat_id)
+        self.api.send_document(
+            target, document, caption=caption, keyboard=_flatten_buttons(buttons)
+        )
+
+    def _media_target(self, chat_id: int | None) -> int:
+        target = chat_id or self.settings.default_chat
+        if target is None:
+            raise ChannelError("no chat to send to: set HITL_CHAT_ID or HITL_ALLOWED_USERS")
+        return int(target)
+
+    def run_forever(self, stop: threading.Event) -> None:
+        from .polling import poll_forever
+
+        poll_forever(self, stop)
+
+    # -- interactive channel ------------------------------------------------
+
+    def parse_event(self, update: dict[str, Any]):
+        return parse_event(update, self.settings.secret)
+
+    def apply(
+        self,
+        result: PressResult,
+        *,
+        callback_id: str | None = None,
+        chat_id: int | None = None,
+        message_id: int | None = None,
+    ) -> None:
+        """Carry out a handler result: answer the press, then rewrite the prompt."""
+        if callback_id:
+            self.api.answer_callback(callback_id, result.toast, result.alert)
+        elif result.toast:
+            self.send_text(result.toast, chat_id=chat_id)
+        if result.chat_text and chat_id:
+            self.send_text(result.chat_text, chat_id=chat_id)
+        if result.replace_text and chat_id and message_id:
+            self.api.edit_message_text(int(chat_id), int(message_id), result.replace_text)
+
+    # -- mode management ----------------------------------------------------
+
+    def use_polling(self, *, drop_pending: bool = False) -> None:
+        """Make sure no webhook is registered, or getUpdates returns 409."""
+        self.api.delete_webhook(drop_pending_updates=drop_pending)
+
+    def use_webhook(self, url: str, *, drop_pending: bool = False) -> str:
+        if not url.startswith("https://"):
+            raise ChannelError("Telegram requires an https:// webhook URL")
+        self.api.set_webhook(
+            url,
+            secret_token=self.settings.webhook_secret,
+            drop_pending_updates=drop_pending,
+        )
+        return url
+
+    # -- helpers ------------------------------------------------------------
+
+    def handle_raw(self, update: dict[str, Any]) -> PressResult | None:
+        """Poll one update: parse, call the handler, apply the result."""
+        event = self.parse_event(update)
+        if event is None:
+            return None
+        if hasattr(event, "token"):
+            result = self.on_press(
+                event.token,
+                event.index,
+                event.actor_id,
+                event.actor_name,
+                event.chat_id,
+            )
+        else:
+            result = self.on_text(
+                event.chat_id,
+                event.reply_to_message_id,
+                event.actor_id,
+                event.actor_name,
+                event.text,
+            )
+        chat_id, message_id = message_location(update)
+        self.apply(
+            result,
+            callback_id=_callback_id(update),
+            chat_id=chat_id,
+            message_id=message_id,
+        )
+        return result
+
+    def close_api(self) -> None:
+        self.api.close()
+
+
+def _flatten_buttons(
+    buttons: Sequence[Option] | Sequence[Sequence[Option]] | None,
+) -> list[list[dict[str, Any]]] | None:
+    if not buttons:
+        return None
+    if isinstance(buttons[0], Option):
+        flat = list(buttons)  # type: ignore[arg-type]
+    else:
+        flat = [option for row in buttons for option in row]  # type: ignore[union-attr]
+    keyboard = link_keyboard(flat)
+    return keyboard or None

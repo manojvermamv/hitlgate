@@ -1,0 +1,369 @@
+"""The ``hitl`` command line.
+
+Exit codes (stable, for scripts):
+    0  first option chosen (approve by default)
+    3  any other option chosen (deny by default)
+    4  expired / timed out
+    5  cancelled
+    2  usage or configuration error
+    1  unexpected failure
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
+
+from .config import ConfigError, Settings, load_env_file
+from .core.logs import install_redaction
+from .core.models import Status
+from .core.store import Store
+from .gateway import Gateway
+from .sdk.client import Client
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+EXIT_DENIED = 3
+EXIT_TIMEOUT = 4
+EXIT_CANCELLED = 5
+
+log = logging.getLogger("hitlgate")
+
+
+def parse_duration(raw: str) -> float:
+    """``30m``, ``90s``, ``2h``, ``1d`` or plain seconds."""
+    text = raw.strip().lower()
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    if text and text[-1] in units:
+        return float(text[:-1]) * units[text[-1]]
+    return float(text)
+
+
+def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
+    """Resolve storage paths without parsing the rest of the environment.
+
+    Read-only commands must keep working while ``.env`` still holds placeholders.
+    """
+    load_env_file(Path(".env"))
+    db = getattr(args, "db", None) or os.environ.get("HITL_DB") or "data/hitl.sqlite"
+    audit = (
+        getattr(args, "audit_log", None)
+        or os.environ.get("HITL_AUDIT_LOG")
+        or "data/audit.jsonl"
+    )
+    return Path(db), Path(audit)
+
+
+def build_settings(args: argparse.Namespace) -> Settings:
+    """Full settings for commands that actually talk to Telegram."""
+    db, audit = _paths(args)
+    return replace(Settings.from_env(), db_path=db, audit_path=audit)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, str(args.log_level).upper(), logging.INFO),
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+    install_redaction(logging.getLogger("hitlgate"), logging.getLogger("httpx"))
+    try:
+        return _dispatch(args)
+    except ConfigError as exc:
+        print(f"config: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except (ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return EXIT_CANCELLED
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command in ("send", "ask"):
+        settings = build_settings(args)
+        return _send(args, settings) if args.command == "send" else _ask(args, settings)
+    if args.command == "telegram":
+        return _telegram(args, build_settings(args))
+    if args.command == "serve":
+        return _serve(args, build_settings(args))
+
+    # Everything below is local: no token, no allow-list, no network.
+    db, audit = _paths(args)
+    if args.command == "get":
+        return _get(args, Store(db))
+    if args.command == "cancel":
+        return _cancel(args, db, audit)
+    if args.command == "pending":
+        return _pending(args, Store(db))
+    if args.command == "wait":
+        return _wait_cmd(args, db, audit)
+    if args.command == "verify-chain":
+        ok = Store(db).verify_chain()
+        print("chain ok" if ok else "chain BROKEN")
+        return EXIT_OK if ok else EXIT_ERROR
+    return EXIT_USAGE
+
+
+def _send(args: argparse.Namespace, settings: Settings) -> int:
+    with Client(settings) as client:
+        client.send_message(args.text, args.chat)
+    print("sent")
+    return EXIT_OK
+
+
+def _ask(args: argparse.Namespace, settings: Settings) -> int:
+    settings.require_allowlist()
+    options = Client.parse_options(args.option)
+    context = _read_context(args.context)
+    timeout = parse_duration(args.timeout) if args.timeout else settings.default_timeout
+    if args.submit:
+        client = Client(settings, start=False)
+        try:
+            request = client.submit(
+                args.prompt,
+                options,
+                timeout=timeout,
+                context=context,
+                source=args.source,
+                idempotency_key=args.idem,
+                chat_id=args.chat,
+                input_type="text" if args.text else args.input,
+                details_url=args.details_url,
+            )
+            print(request.id)
+            return EXIT_OK
+        finally:
+            client.stop()
+
+    with Client(settings) as client:
+        if args.text:
+            decision = client.ask_text(
+                args.prompt,
+                timeout=timeout,
+                context=context,
+                source=args.source,
+                idempotency_key=args.idem,
+                chat_id=args.chat,
+            )
+        else:
+            decision = client.ask(
+                args.prompt,
+                options,
+                timeout=timeout,
+                context=context,
+                source=args.source,
+                idempotency_key=args.idem,
+                chat_id=args.chat,
+                input_type=args.input,
+                details_url=args.details_url,
+            )
+    return _report(decision, args, options[0].id)
+
+
+def _telegram(args: argparse.Namespace, settings: Settings) -> int:
+    """Switch the bot between polling and webhook; print what is live."""
+    from .channels.telegram import TelegramChannel
+    from .core.store import Store
+
+    if getattr(args, "secret", None):
+        settings = replace(settings, webhook_secret=args.secret)
+    settings.require_telegram()
+    channel = TelegramChannel(settings, Store(settings.db_path))
+    drop = bool(getattr(args, "drop_pending", False))
+
+    try:
+        if args.action == "info":
+            print(json.dumps(channel.api.get_me(), indent=2, sort_keys=True))
+            return EXIT_OK
+
+        if args.kind == "polling":
+            channel.use_polling(drop_pending=drop)
+            print("telegram mode: polling (webhook removed)")
+            print("start the listener with: hitl serve")
+            return EXIT_OK
+
+        url = args.url or settings.public_url
+        channel.use_webhook(url, drop_pending=drop)
+        print(f"telegram mode: webhook -> {url}")
+        print(f"secret header value: {settings.webhook_secret}")
+        print("serve the endpoint with: uvicorn hitlgate.serverless.asgi:app")
+        return EXIT_OK
+    finally:
+        channel.close_api()
+
+
+def _serve(args: argparse.Namespace, settings: Settings) -> int:
+    """Run the inbound loop here (long polling) and keep it running."""
+    settings.require_allowlist()
+    client = Client(settings, start=False)
+    try:
+        channel = client.transport
+        if hasattr(channel, "use_polling"):
+            channel.use_polling(drop_pending=bool(args.drop_pending))
+        client.start()
+        print("polling for answers; Ctrl+C to stop", flush=True)
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        return EXIT_OK
+    finally:
+        client.stop()
+
+
+def _report(decision, args: argparse.Namespace, first_option: str) -> int:
+    payload = decision.to_dict()
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        who = decision.actor_name or decision.actor_id
+        if decision.option is None and decision.value is not None:
+            shown = str(decision.value)
+            shown = shown if len(shown) <= 200 else shown[:197] + "…"
+            print(f"{decision.status.value}: {shown}" + (f" by {who}" if who else ""))
+        else:
+            print(f"{decision.status.value}: {decision.option or '-'} ({decision.label or '-'})"
+                  + (f" by {who}" if who else "")
+                  + (f" [{decision.reason}]" if decision.reason else ""))
+    if decision.status is Status.EXPIRED:
+        return EXIT_TIMEOUT
+    if decision.status is Status.CANCELLED:
+        return EXIT_CANCELLED
+    if decision.status is Status.RESOLVED and decision.option is None:
+        return EXIT_OK  # a typed answer
+    if decision.status is Status.RESOLVED and decision.option == first_option:
+        return EXIT_OK
+    return EXIT_DENIED
+
+
+def _get(args: argparse.Namespace, store: Store) -> int:
+    request = store.get(args.request_id)
+    if request is None:
+        print(f"no such request: {args.request_id}", file=sys.stderr)
+        return EXIT_USAGE
+    if args.json:
+        print(json.dumps(request.public(), indent=2, sort_keys=True, default=str))
+    else:
+        print(f"{request.id}  {request.status.value}  {request.kind.value}  {request.source}")
+        print(f"prompt: {request.prompt}")
+        if request.decision:
+            print(f"decision: {request.decision.to_dict()}")
+        if request.outcome:
+            print(f"outcome: {request.outcome}")
+    return EXIT_OK
+
+
+def _wait_cmd(args: argparse.Namespace, db: Path, audit: Path) -> int:
+    local = Settings(db_path=db, audit_path=audit)
+    gateway = Gateway(local, Store(db))
+    timeout = parse_duration(args.timeout) if args.timeout else None
+    decision = gateway.wait_for(args.request_id, timeout)
+    return _report(decision, args, "approve")
+
+
+def _cancel(args: argparse.Namespace, db: Path, audit: Path) -> int:
+    local = Settings(db_path=db, audit_path=audit)
+    gateway = Gateway(local, Store(db))
+    closed = gateway.cancel(args.request_id)
+    if closed is None:
+        print(f"nothing open with id {args.request_id}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"cancelled {closed.id}")
+    return EXIT_OK
+
+
+def _pending(args: argparse.Namespace, store: Store) -> int:
+    rows = store.list_open(args.source)
+    if args.json:
+        print(json.dumps([r.public() for r in rows], indent=2, sort_keys=True, default=str))
+        return EXIT_OK
+    for request in rows:
+        print(f"{request.id}  {request.source:12}  {request.kind.value:9}  {request.prompt[:60]}")
+    print(f"{len(rows)} open")
+    return EXIT_OK
+
+
+def _read_context(path: str | None) -> dict:
+    if not path:
+        return {}
+    raw = Path(path).read_text(encoding="utf-8")
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"data": parsed}
+    except ValueError:
+        return {"text": raw}
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="hitl", description="Ask a human, from anything.")
+    parser.add_argument("--db", help="SQLite path (default: HITL_DB)")
+    parser.add_argument("--audit-log", help="JSONL path (default: HITL_AUDIT_LOG)")
+    parser.add_argument("--log-level", default="warning")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    send = sub.add_parser("send", help="send a plain message")
+    send.add_argument("text")
+    send.add_argument("--chat", type=int)
+
+    ask = sub.add_parser("ask", help="ask and wait for a decision")
+    ask.add_argument("prompt")
+    ask.add_argument("--option", action="append", metavar="id=Label",
+                     help="repeatable; first option is the approve path")
+    ask.add_argument("--timeout", help="30m, 90s, 2h, or seconds")
+    ask.add_argument("--context", help="path to a JSON or text block shown with the prompt")
+    ask.add_argument("--source", default="cli")
+    ask.add_argument("--idem", help="idempotency key: a retry reuses the first request")
+    ask.add_argument("--chat", type=int)
+    ask.add_argument("--text", action="store_true", help="ask for a typed reply")
+    ask.add_argument("--input", choices=["text", "number", "rating"],
+                     help="free-form input; the human replies to the message")
+    ask.add_argument("--details-url", help="link shown with the prompt")
+    ask.add_argument("--submit", action="store_true",
+                     help="deliver without waiting; print the request id")
+    ask.add_argument("--json", action="store_true")
+
+    wait = sub.add_parser("wait", help="block until a submitted request is decided")
+    wait.add_argument("request_id")
+    wait.add_argument("--timeout", help="give up after 30m, 90s, 2h, or seconds")
+    wait.add_argument("--json", action="store_true")
+
+    get = sub.add_parser("get", help="show one request")
+    get.add_argument("request_id")
+    get.add_argument("--json", action="store_true")
+
+    cancel = sub.add_parser("cancel", help="cancel an open request")
+    cancel.add_argument("request_id")
+
+    pending = sub.add_parser("pending", help="list open requests")
+    pending.add_argument("--source")
+    pending.add_argument("--json", action="store_true")
+
+    sub.add_parser("verify-chain", help="verify the event hash chain")
+
+    serve = sub.add_parser("serve", help="run the long-polling listener here")
+    serve.add_argument("--drop-pending", action="store_true",
+                       help="discard updates queued while the bot was offline")
+
+    telegram = sub.add_parser("telegram", help="inspect or switch the bot's mode")
+    tg_sub = telegram.add_subparsers(dest="action", required=True)
+    mode = tg_sub.add_parser("mode", help="switch between polling and webhook")
+    mode.add_argument("kind", choices=["polling", "webhook"])
+    mode.add_argument("--url", help="https URL Telegram should call")
+    mode.add_argument("--secret", help="secret_token (default: derived from HITL_SECRET)")
+    mode.add_argument("--drop-pending", action="store_true")
+    tg_sub.add_parser("info", help="show the bot identity from getMe")
+    return parser
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

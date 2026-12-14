@@ -1,0 +1,25 @@
+# Local state (never commit)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.jsonl
+
+# Environments and tooling
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Upstream repos cloned for research/borrowing
+repos/
+
+# Local overrides. The tracked .env holds placeholders only; put real values
+# here (or in the environment), never in .env.
+.env.local
+.env.*.local

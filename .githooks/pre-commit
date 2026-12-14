@@ -1,0 +1,18 @@
+#!/bin/sh
+# Refuse to commit a live credential. Enable once per clone:
+#   git config core.hooksPath .githooks
+#
+# The repository tracks .env with placeholders on purpose, so this guard is what
+# stops a real bot token from being pasted in and pushed.
+set -e
+
+# Prefer the project venv: on Windows a bare `python` can be the Microsoft Store
+# stub, which is not an interpreter.
+for candidate in .venv/Scripts/python.exe .venv/bin/python python3 py; do
+    if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then
+        exec "$candidate" scripts/check_secrets.py
+    fi
+done
+
+echo "pre-commit: python not found, skipping secret scan" >&2
+exit 0

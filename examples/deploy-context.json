@@ -1,0 +1,8 @@
+{
+  "service": "api",
+  "environment": "staging",
+  "commit": "2.18.0",
+  "diff": "--- a/app.py\n+++ b/app.py\n@@\n- DB_HOST = 'db-staging'\n+ DB_HOST = 'db-prod'\n",
+  "tests": "412 passed in 38s",
+  "risk": "touches the database host"
+}

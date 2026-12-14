@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -143,6 +144,18 @@ class Request:
     @property
     def expects_text(self) -> bool:
         return self.input_type in {"text", "number", "rating"}
+
+    def answer_error(self, text: str) -> str | None:
+        if self.input_type == "rating" and text not in ("1", "2", "3", "4", "5"):
+            return "Reply with a whole number from 1 to 5."
+        if self.input_type == "number":
+            try:
+                if math.isfinite(float(text)) and "_" not in text:
+                    return None
+            except ValueError:
+                pass
+            return "Reply with a finite number."
+        return None
 
     def option(self, option_id: str) -> Option | None:
         return next((o for o in self.options if o.id == option_id), None)

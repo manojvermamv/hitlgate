@@ -35,21 +35,21 @@ def poll_forever(channel, stop) -> None:
 
         for update in updates:
             update_id = update.get("update_id")
-            if update_id is not None:
-                offset = int(update_id) + 1
-                channel.store.set_meta(OFFSET_KEY, str(offset))
-            if not channel.store.claim_update(update_id if update_id is not None else id(update)):
-                continue
             try:
                 result = handle_update(
-                    update,
-                    store=channel.store,
-                    settings=channel.settings,
-                    audit=channel.audit,
-                    channel=channel,
-                    dedupe=False,  # already claimed above
+                    update, store=channel.store, settings=channel.settings,
+                    audit=channel.audit, channel=channel,
                 )
-                if result.action is None and not result.duplicate:
+                if update_id is not None:
+                    next_offset = int(update_id) + 1
+                    channel.store.set_meta(OFFSET_KEY, str(next_offset))
+                    offset = next_offset
+            except Exception:
+                log.exception("update not acknowledged, retrying from last saved offset")
+                stop.wait(backoff)
+                break  # Never acknowledge a later update before this one.
+            try:
+                if not result.handled:
                     continue
                 channel.apply(
                     result.press,

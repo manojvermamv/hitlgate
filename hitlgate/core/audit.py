@@ -45,8 +45,8 @@ class AuditLog:
                 "request_id": request_id,
                 "event": event,
             }
-            for key, value in fields.items():
-                record[key] = _clip(sanitize_value(value))
+            for key, value in sanitize_value(fields).items():
+                record[key] = _clip(value)
             line = json.dumps(record, ensure_ascii=False, default=str).encode("utf-8")
             if len(line) > MAX_LINE:
                 record = {k: v for k, v in record.items() if k in ("ts", "request_id", "event")}

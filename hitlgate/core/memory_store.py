@@ -7,6 +7,7 @@ lock plus a check-and-set is the in-process equivalent of a conditional UPDATE.
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
 import threading
@@ -171,7 +172,7 @@ class MemoryStore:
             request = self._requests.get(request_id)
             if request is None or not state.can(request.status, Action.RESOLVE):
                 return None
-            if not request.expects_text:
+            if not request.expects_text or request.answer_error(text):
                 return None
             if token_digest is not None and self._tokens.get(token_digest) != request_id:
                 return None
@@ -254,6 +255,13 @@ class MemoryStore:
             self._event_locked(request_id, "outcome", None, outcome)
 
     # -- dedupe -------------------------------------------------------------
+
+    @contextmanager
+    def processing_update(self, update_id: str | int):
+        with self._lock:
+            key = str(update_id)
+            yield key not in self._updates
+            self._updates.add(key)
 
     def claim_update(self, update_id: str | int) -> bool:
         key = str(update_id)

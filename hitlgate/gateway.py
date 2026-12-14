@@ -12,6 +12,7 @@ behind the older ``on_press`` callback, so polling and the gateway cannot drift.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Sequence
@@ -216,8 +217,8 @@ class Gateway:
         else:
             opts = normalise_options(options)
         timeout = float(self.settings.default_timeout if timeout is None else timeout)
-        if timeout <= 0:
-            raise ValueError("timeout must be positive")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be finite and positive")
         source = (source or "default")[:64]
         kind_enum = kind if isinstance(kind, Kind) else Kind(kind)
         context_dict = dict(context or {})
@@ -500,7 +501,8 @@ class Gateway:
             return
         with self._lock:
             event = self._events.get(request_id)
-            self._results[request_id] = decision
+            if event is not None:
+                self._results[request_id] = decision
         if event is not None:
             event.set()
 
@@ -540,6 +542,10 @@ class Gateway:
                 reason="missing",
                 request_id=request_id,
             )
+        if request.status is Status.OPEN and self.clock() < request.expires_at:
+            self._forget(request_id)
+            return Decision(status=Status.OPEN, at=self.clock(), reason="wait_timeout",
+                            request_id=request_id)
         if request.status is Status.OPEN:
             expired = Decision(
                 status=Status.EXPIRED,
@@ -548,15 +554,15 @@ class Gateway:
                 reason="timeout",
                 request_id=request_id,
             )
-            self.store.close(
+            closed = self.store.close(
                 request_id,
                 Action.EXPIRE,
                 at=self.clock(),
                 decision=expired,
                 reason="timeout",
             )
-            if self.transport is not None:
-                self.transport.close(request, expired, "")
+            if closed and self.transport is not None:
+                self.transport.close(closed, expired, "")
         current = self.store.get(request_id) or request
         self._forget(request_id)
         return current.decision or Decision(

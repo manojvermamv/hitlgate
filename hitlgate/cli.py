@@ -235,11 +235,11 @@ def _report(decision, args: argparse.Namespace) -> int:
             print(f"{decision.status.value}: {decision.option or '-'} ({decision.label or '-'})"
                   + (f" by {who}" if who else "")
                   + (f" [{decision.reason}]" if decision.reason else ""))
-    if decision.status is Status.EXPIRED:
+    if decision.status in (Status.OPEN, Status.EXPIRED):
         return EXIT_TIMEOUT
     if decision.status is Status.CANCELLED:
         return EXIT_CANCELLED
-    if decision.status is Status.RESOLVED and decision.option is None:
+    if decision.status is Status.RESOLVED and decision.option is None and decision.value is not None:
         return EXIT_OK  # a typed answer
     if decision.status is Status.RESOLVED and decision.approved:
         return EXIT_OK

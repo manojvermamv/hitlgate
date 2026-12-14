@@ -29,6 +29,14 @@ def sender(origin: dict[str, Any]) -> tuple[int | None, str | None]:
 
 def parse_event(update: dict[str, Any], secret: str) -> PressEvent | TextEvent | None:
     """Decode one Telegram update, or None when it is not an answer."""
+    # Malformed payloads are permanent errors. Do not pin the poll offset.
+    try:
+        return _parse_event(update, secret)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _parse_event(update: dict[str, Any], secret: str) -> PressEvent | TextEvent | None:
     query = update.get("callback_query")
     if query:
         press = parse_callback(secret, query.get("data") or "")
@@ -51,7 +59,7 @@ def parse_event(update: dict[str, Any], secret: str) -> PressEvent | TextEvent |
         return None
     reply = message.get("reply_to_message") or {}
     text = message.get("text")
-    if not reply or text is None:
+    if not reply or not isinstance(text, str):
         return None
     actor_id, actor_name = sender(message)
     return TextEvent(

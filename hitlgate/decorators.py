@@ -54,11 +54,7 @@ def require_approval(
             context = (
                 context_from(*args, **kwargs)
                 if context_from
-                else {
-                    "function": func.__name__,
-                    "args": [repr(a)[:200] for a in args],
-                    "kwargs": {k: repr(v)[:200] for k, v in kwargs.items()},
-                }
+                else {"function": func.__name__}
             )
             decision = gateway.ask(
                 text, options, timeout=timeout, source=source, context=context

@@ -110,11 +110,7 @@ def handle_press(
             changed=True,
         )
 
-    if (
-        event.chat_id is not None
-        and request.chat_id is not None
-        and event.chat_id != request.chat_id
-    ):
+    if request.chat_id is not None and event.chat_id != request.chat_id:
         if audit:
             audit.write(request.id, "wrong_chat", actor_id=event.actor_id, chat_id=event.chat_id)
         return _result(request, "This request was sent to another chat.", alert=True)
@@ -229,6 +225,10 @@ def handle_text(
             f"Answer is {len(text)} characters; keep it under {MAX_TEXT_ANSWER}.",
             alert=True,
         )
+
+    error = request.answer_error(text)
+    if error:
+        return _result(request, error, alert=True)
 
     updated = store.answer_text(
         request.id,

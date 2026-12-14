@@ -12,12 +12,13 @@ behind the older ``on_press`` callback, so polling and the gateway cannot drift.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Sequence
 from typing import Any
 
-from .channels.base import ChannelError
+from .channels.base import ChannelError, DeliveryUncertain
 from .config import ConfigError, Settings
 from .core.audit import AuditLog
 from .core.handle import PressEvent, PressResult, TextEvent, handle_press, handle_text
@@ -30,8 +31,9 @@ from .core.models import (
     Request,
     Status,
     new_id,
+    validate_labels,
 )
-from .core.render import SAFE_LIMIT, fits, render, render_deny_only
+from .core.render import SAFE_LIMIT, fits, render, render_closed, render_deny_only
 from .core.store import DuplicateRequest, Store, StoreProtocol, fingerprint_of
 from .core.tokens import new_token, token_hash
 from .transports.base import Transport
@@ -55,7 +57,9 @@ def normalise_options(options: Sequence[Option] | Sequence[str] | None) -> tuple
     ids = [o.id for o in out]
     if len(set(ids)) != len(ids):
         raise ValueError(f"duplicate option ids: {ids}")
-    return tuple(out)
+    result = tuple(out)
+    validate_labels(result)
+    return result
 
 
 def _safe_limit(transport: Any) -> int:
@@ -216,16 +220,33 @@ class Gateway:
         else:
             opts = normalise_options(options)
         timeout = float(self.settings.default_timeout if timeout is None else timeout)
-        if timeout <= 0:
-            raise ValueError("timeout must be positive")
-        source = (source or "default")[:64]
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be finite and positive")
+        source = source or "default"
+        if len(source) > 64:
+            raise ValueError("source must be at most 64 characters")
         kind_enum = kind if isinstance(kind, Kind) else Kind(kind)
         context_dict = dict(context or {})
 
-        if idempotency_key:
+        target = chat_id if chat_id is not None else self.settings.default_chat
+        fingerprint = fingerprint_of(
+            prompt.strip(), opts, context_dict, kind=kind_enum.value, chat_id=target,
+            actor_id=actor_id, input_type=input_type, details_url=details_url,
+        )
+
+        def join_existing(existing: Request) -> tuple[Request, None, float]:
+            if (not idempotency_key or existing.source != source
+                    or existing.idempotency_key != idempotency_key
+                    or existing.fingerprint != fingerprint):
+                raise ValueError("idempotency conflict: use a new key for a changed request")
+            return existing, None, timeout
+
+        if idempotency_key is not None:
+            if not idempotency_key.strip():
+                raise ValueError("idempotency key must not be empty")
             existing = self.store.find_by_idempotency(source, idempotency_key)
             if existing is not None:
-                return existing, None, timeout
+                return join_existing(existing)
 
         created = self.clock()
         request = Request(
@@ -235,17 +256,24 @@ class Gateway:
             options=opts,
             context=context_dict,
             source=source,
-            chat_id=chat_id if chat_id is not None else self.settings.default_chat,
+            chat_id=target,
             actor_id=actor_id,
             status=Status.OPEN,
             version=1,
-            fingerprint=fingerprint_of(prompt.strip(), opts, context_dict),
+            fingerprint=fingerprint,
             idempotency_key=idempotency_key,
             created_at=created,
             expires_at=created + timeout,
             input_type=input_type,
             details_url=details_url,
         )
+        text = render(request)
+        can_approve = fits(text, _safe_limit(self.transport))
+        if not can_approve:
+            if request.expects_text or not any(o.id == "deny" and not o.is_link for o in opts):
+                raise ValueError("request too long to display safely")
+            request.options = (DENY,)
+            text = render_deny_only(request, text)
         token = new_token()
 
         waiter = self._register(request.id) if wait else None
@@ -255,31 +283,30 @@ class Gateway:
             # Lost a race on the idempotency key: join the winner.
             if waiter is not None:
                 self._unregister(request.id)
-            return dup.existing, None, timeout
+            return join_existing(dup.existing)
 
-        text = render(request)
-        can_approve = fits(text, _safe_limit(self.transport))
-        if not can_approve:
-            # The whole action must be visible to be approvable; otherwise Deny only.
-            text = render_deny_only(request, text)
         self.audit.write(
             request.id,
             "created",
             source=source,
             fingerprint=request.fingerprint,
             prompt=request.prompt,
-            options=[o.id for o in opts],
+            options=[o.id for o in request.options],
             expires_at=request.expires_at,
             can_approve=can_approve,
             input_type=input_type,
         )
         try:
             self.transport.send(request, token, text, can_approve)
-        except Exception:
+        except Exception as exc:
             if waiter is not None:
                 self._unregister(request.id)
-            self.store.close(request.id, Action.CANCEL, at=self.clock(), reason="send failed")
-            self.audit.write(request.id, "send_failed", source=source)
+            uncertain = isinstance(exc, DeliveryUncertain)
+            event = "delivery_uncertain" if uncertain else "send_failed"
+            self.store.close(request.id, Action.CANCEL, at=self.clock(), reason=event)
+            self.audit.write(request.id, event, source=source)
+            if uncertain:
+                raise DeliveryUncertain(str(exc), request.id) from exc
             raise
         return request, waiter, timeout
 
@@ -402,8 +429,17 @@ class Gateway:
 
     def record_outcome(self, request_id: str, outcome: dict[str, Any]) -> None:
         """A human authorised; this is whether the operation actually worked."""
+        request = self.store.get(request_id)
+        if not request or not request.decision or not request.decision.approved:
+            raise ValueError("record_outcome requires an approved request")
         self.store.record_outcome(request_id, outcome)
         self.audit.write(request_id, "outcome", outcome=outcome)
+        request.outcome = outcome
+        if self.transport is not None:
+            try:
+                self.transport.close(request, request.decision, render_closed(request, request.decision))
+            except Exception:
+                log.warning("Outcome saved for %s but message update failed", request_id)
 
     def send_message(
         self,
@@ -483,7 +519,8 @@ class Gateway:
             return
         with self._lock:
             event = self._events.get(request_id)
-            self._results[request_id] = decision
+            if event is not None:
+                self._results[request_id] = decision
         if event is not None:
             event.set()
 
@@ -523,6 +560,10 @@ class Gateway:
                 reason="missing",
                 request_id=request_id,
             )
+        if request.status is Status.OPEN and self.clock() < request.expires_at:
+            self._forget(request_id)
+            return Decision(status=Status.OPEN, at=self.clock(), reason="wait_timeout",
+                            request_id=request_id)
         if request.status is Status.OPEN:
             expired = Decision(
                 status=Status.EXPIRED,
@@ -531,15 +572,15 @@ class Gateway:
                 reason="timeout",
                 request_id=request_id,
             )
-            self.store.close(
+            closed = self.store.close(
                 request_id,
                 Action.EXPIRE,
                 at=self.clock(),
                 decision=expired,
                 reason="timeout",
             )
-            if self.transport is not None:
-                self.transport.close(request, expired, "")
+            if closed and self.transport is not None:
+                self.transport.close(closed, expired, "")
         current = self.store.get(request_id) or request
         self._forget(request_id)
         return current.decision or Decision(

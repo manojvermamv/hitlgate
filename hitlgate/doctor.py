@@ -1,0 +1,181 @@
+"""Preflight for the built-in SQLite and Telegram deployment."""
+
+from __future__ import annotations
+
+import logging
+import math
+import os
+import re
+import sqlite3
+import tempfile
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import httpx
+
+from .channels.base import ChannelError
+from .channels.telegram import BotApi
+from .config import BOT_TOKEN_RE, ConfigError, Settings
+from .core.logs import TokenRedactingFilter
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    ok: bool
+    message: str
+
+
+@dataclass(frozen=True)
+class DoctorReport:
+    mode: str
+    checks: tuple[Check, ...]
+    exit_code: int
+
+    @property
+    def ready(self) -> bool:
+        return self.exit_code == 0
+
+    def to_dict(self) -> dict:
+        return {**asdict(self), "ready": self.ready}
+
+
+def _storage(path: Path, sqlite: bool) -> Check:
+    name = "sqlite" if sqlite else "audit"
+    key = "HITL_DB" if sqlite else "HITL_AUDIT_LOG"
+    try:
+        # A fresh install need not have a data directory yet.
+        parent = path.parent
+        while not parent.exists():
+            if parent == parent.parent or parent.is_symlink():
+                raise OSError
+            parent = parent.parent
+        if path.exists() or path.is_symlink():
+            if not path.is_file():
+                raise OSError
+            if sqlite:
+                uri = path.absolute().as_uri() + "?mode=rw"
+                with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                    db.rollback()
+            else:
+                os.close(os.open(path, os.O_WRONLY | os.O_APPEND))
+        else:
+            with tempfile.TemporaryDirectory(dir=parent) as tmp:
+                probe = Path(tmp) / "probe"
+                if sqlite:
+                    with closing(sqlite3.connect(probe)) as db:
+                        db.execute("CREATE TABLE probe (id INTEGER)")
+                else:
+                    probe.write_bytes(b"test")
+    except (OSError, sqlite3.Error, ValueError):
+        return Check(name, False, f"Check {key} file type, permissions, free space and locks.")
+    return Check(name, True, f"{key} passed the write probe.")
+
+
+def _telegram(settings: Settings, mode: str) -> list[Check]:
+    checks = []
+    logger = logging.getLogger("httpx")
+    if not any(isinstance(f, TokenRedactingFilter) for f in logger.filters):
+        logger.addFilter(TokenRedactingFilter())
+    try:
+        with BotApi(settings) as api:
+            def query(method, payload=None):
+                try:
+                    result = api.call(method, payload, timeout=5)
+                    return result if isinstance(result, dict) else {}
+                except (ChannelError, httpx.InvalidURL, ValueError):
+                    return {}
+
+            if query("getMe").get("is_bot") is not True:
+                return [Check("bot", False, "getMe failed. Check connectivity, HITL_API_BASE, "
+                              "rate limits and the token from @BotFather.")]
+            checks.append(Check("bot", True, "Telegram accepted the bot token."))
+            chat_id = settings.default_chat
+            if chat_id:
+                chat = query("getChat", {"chat_id": chat_id})
+                kind = chat.get("type")
+                if chat.get("id") != chat_id or kind not in ("private", "group", "supergroup"):
+                    checks.append(Check("chat", False, "Press Start in the bot chat or add the bot "
+                                        "to the group. Verify HITL_CHAT_ID and bot permissions."))
+                elif kind == "private" and chat_id not in settings.allowed_users:
+                    checks.append(Check("chat", False, "Private recipient must be an approver. "
+                                        "Check HITL_CHAT_ID and HITL_ALLOWED_USERS."))
+                else:
+                    checks.append(Check("chat", True, f"Telegram found the {kind} chat."))
+            info = query("getWebhookInfo")
+            url = info.get("url")
+            if not isinstance(url, str):
+                checks.append(Check("updates", False, "Cannot read getWebhookInfo. Check Telegram access."))
+            elif mode == "polling" and url:
+                checks.append(Check("updates", False, "Webhook active. Check bot ownership before "
+                                    "switching with hitl telegram mode polling."))
+            elif mode == "webhook" and (not url.startswith("https://") or
+                                        (settings.public_url and url != settings.public_url)):
+                checks.append(Check("updates", False, "Verify HITL_PUBLIC_URL and register the "
+                                    "intended endpoint with hitl telegram mode webhook."))
+            elif mode == "webhook" and info.get("allowed_updates") and not all(
+                event in info["allowed_updates"] for event in ("message", "callback_query")
+            ):
+                checks.append(Check("updates", False, "Re-register the webhook for message and callback_query."))
+            else:
+                checks.append(Check("updates", True, f"Telegram registration matches {mode} mode."))
+    except (ValueError, OSError, httpx.InvalidURL):
+        checks.append(Check("bot", False, "Check HITL_API_BASE, proxy and TLS settings."))
+    return checks
+
+
+def doctor(settings: Settings | None = None, *, mode: str = "polling",
+           env: dict[str, str] | None = None) -> DoctorReport:
+    """Check before starting a client. No sends, polling or webhook changes."""
+    if mode not in ("polling", "webhook", "local"):
+        raise ValueError("Choose polling, webhook or local.")
+    checks = []
+    if settings is None:
+        values = dict(os.environ if env is None else env)
+        if mode == "local":
+            values = {k: v for k, v in values.items() if k in ("HITL_DB", "HITL_AUDIT_LOG")}
+        try:
+            settings = Settings.from_env(values)
+        except ConfigError as exc:
+            checks.append(Check("config", False, f"{exc} Run hitl setup for "
+                                "TELEGRAM_BOT_TOKEN and HITL_ALLOWED_USERS."))
+            settings = Settings.from_env({k: v for k, v in values.items()
+                                          if k in ("HITL_DB", "HITL_AUDIT_LOG")})
+    db, audit = settings.db_path, settings.audit_path
+    try:
+        resolved_db, resolved_audit = db.resolve(), audit.resolve()
+        if (resolved_db == resolved_audit or resolved_db in resolved_audit.parents
+                or resolved_audit in resolved_db.parents
+                or (db.is_file() and audit.is_file() and db.samefile(audit))):
+            checks.append(Check("paths", False, "Choose separate files for HITL_DB and HITL_AUDIT_LOG."))
+    except (OSError, RuntimeError, ValueError):
+        checks.append(Check("paths", False, "Check permissions and symlinks for HITL_DB and HITL_AUDIT_LOG."))
+    if mode != "local" and not any(c.name == "config" for c in checks):
+        if not BOT_TOKEN_RE.fullmatch(settings.bot_token) or not settings.secret:
+            checks.append(Check("token", False, "Run hitl setup with TELEGRAM_BOT_TOKEN from "
+                                "@BotFather. Use Settings.from_env() to derive HITL_SECRET."))
+        if not settings.allowed_users or min(settings.allowed_users) <= 0:
+            checks.append(Check("approvers", False, "Run hitl setup. Set HITL_ALLOWED_USERS "
+                                "to positive numeric Telegram user IDs."))
+        else:
+            checks.append(Check("approvers", True, "Approver IDs configured."))
+        if settings.chat_id == 0:
+            checks.append(Check("chat", False, "Set HITL_CHAT_ID to a nonzero ID or leave it blank."))
+        for key, seconds in [("HITL_TIMEOUT", settings.default_timeout),
+                             ("HITL_CONFIRM_WINDOW", settings.confirm_window)]:
+            if not math.isfinite(seconds) or seconds <= 0:
+                checks.append(Check(key, False, f"Set {key} to positive finite seconds."))
+        if mode == "polling" and settings.poll_timeout < 0:
+            checks.append(Check("poll", False, "Set HITL_POLL_TIMEOUT to nonnegative seconds."))
+        if mode == "webhook" and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", settings.webhook_secret):
+            checks.append(Check("secret", False, "Use 1–256 letters, digits, _ or - for "
+                                "HITL_WEBHOOK_SECRET or leave blank to derive it."))
+    invalid = any(not c.ok for c in checks)
+    if not any(c.name == "paths" for c in checks):
+        checks.extend([_storage(db, True), _storage(audit, False)])
+    if mode != "local" and not invalid:
+        checks.extend(_telegram(settings, mode))
+    return DoctorReport(mode, tuple(checks), 2 if invalid else int(any(not c.ok for c in checks)))

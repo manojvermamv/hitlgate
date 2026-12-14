@@ -8,12 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from ...core.models import Decision, Option, Request
+from ...core.models import BUTTON_LABEL_LIMIT, Decision, Option, Request, validate_labels
 from ...core.render import render_closed
 from ...core.tokens import callback_data
 from ..base import Capabilities, ChannelError
 
-BUTTON_LABEL_LIMIT = 64
 DEFAULT_CAPABILITIES = Capabilities()
 
 
@@ -30,6 +29,7 @@ def build_keyboard(
     capabilities: Capabilities = DEFAULT_CAPABILITIES,
 ) -> list[list[dict[str, Any]]]:
     """One button per row: a link if the option has one, a callback otherwise."""
+    validate_labels(request.options)
     options = list(request.options)
     if not options:
         return []
@@ -40,8 +40,10 @@ def build_keyboard(
 
     if not can_approve:
         deny_index = next(
-            (i for i, o in enumerate(options) if o.id == "deny"), len(options) - 1
+            (i for i, o in enumerate(options) if o.id == "deny" and not o.is_link), None
         )
+        if deny_index is None:
+            return []
         options = [options[deny_index]]
         indices = [deny_index]
     else:

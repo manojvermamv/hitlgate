@@ -12,6 +12,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .logs import redact_text
+
+_SENSITIVE_KEY = re.compile(
+    r"(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key)$",
+    re.IGNORECASE,
+)
+
 _SENSITIVE_PATTERNS = [
     re.compile(r"(password\s*=\s*)(\S+)", re.IGNORECASE),
     re.compile(r"(secret\s*=\s*)(\S+)", re.IGNORECASE),
@@ -32,12 +39,15 @@ _SENSITIVE_PATTERNS = [
 def sanitize_value(value: Any) -> Any:
     """Recursively mask sensitive patterns in a value."""
     if isinstance(value, str):
-        masked = value
+        masked = redact_text(value)
         for pattern in _SENSITIVE_PATTERNS:
             masked = pattern.sub(lambda m: m.group(1) + "***REDACTED***", masked)
         return masked
     if isinstance(value, dict):
-        return {k: sanitize_value(v) for k, v in value.items()}
+        return {
+            k: "***REDACTED***" if _SENSITIVE_KEY.search(str(k)) else sanitize_value(v)
+            for k, v in value.items()
+        }
     if isinstance(value, list | tuple):
         return type(value)(sanitize_value(item) for item in value)
     return value

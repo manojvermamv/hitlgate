@@ -28,28 +28,32 @@ def poll_forever(channel, stop) -> None:
             updates = channel.api.get_updates(offset, channel.settings.poll_timeout)
             backoff = 1.0
         except Exception as exc:  # noqa: BLE001 - a poller must not die
-            log.warning("telegram poll failed: %s", exc)
+            if "409" in str(exc) or "conflict" in str(exc).lower():
+                log.warning("Telegram polling conflict. Use one listener per bot. "
+                            "For shared jobs use ask --submit and wait with the same database.")
+            else:
+                log.warning("telegram poll failed: %s", exc)
             stop.wait(backoff)
             backoff = min(backoff * 2, 30.0)
             continue
 
         for update in updates:
             update_id = update.get("update_id")
-            if update_id is not None:
-                offset = int(update_id) + 1
-                channel.store.set_meta(OFFSET_KEY, str(offset))
-            if not channel.store.claim_update(update_id if update_id is not None else id(update)):
-                continue
             try:
                 result = handle_update(
-                    update,
-                    store=channel.store,
-                    settings=channel.settings,
-                    audit=channel.audit,
-                    channel=channel,
-                    dedupe=False,  # already claimed above
+                    update, store=channel.store, settings=channel.settings,
+                    audit=channel.audit, channel=channel,
                 )
-                if result.action is None and not result.duplicate:
+                if update_id is not None:
+                    next_offset = int(update_id) + 1
+                    channel.store.set_meta(OFFSET_KEY, str(next_offset))
+                    offset = next_offset
+            except Exception:
+                log.exception("update not acknowledged, retrying from last saved offset")
+                stop.wait(backoff)
+                break  # Never acknowledge a later update before this one.
+            try:
+                if not result.handled:
                     continue
                 channel.apply(
                     result.press,

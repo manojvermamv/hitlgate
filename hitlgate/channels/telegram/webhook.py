@@ -2,8 +2,8 @@
 
 Telegram signs every request with ``X-Telegram-Bot-Api-Secret-Token``. That
 header is checked in constant time *before* the body is parsed. Missing header
-is 401, a wrong value is 403, malformed JSON is 400, and everything else is a
-200 even when the update is ignored or replayed, so Telegram never retries a
+is 401, a wrong value is 403, malformed JSON is 400, and persistence failures return
+503. Committed updates return 200 even if feedback fails, so Telegram never retries a
 message we have already seen.
 """
 
@@ -99,6 +99,11 @@ class TelegramWebhook:
                 audit=self.audit,
                 channel=self.channel,
             )
+        except Exception:
+            log.exception("update not committed, requesting retry")
+            return 503, "retry update"
+
+        try:
             if result.handled:
                 self.channel.apply(
                     result.press,

@@ -21,9 +21,19 @@ def load_env_file(path: Path) -> int:
 
     Returns how many keys were set. Blank lines and ``#`` comments are skipped.
     """
-    if not path.exists():
-        return 0
     loaded = 0
+    for key, value in read_env_file(path).items():
+        if key not in os.environ:
+            os.environ[key] = value
+            loaded += 1
+    return loaded
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """Read the same first-value-wins format without changing the process."""
+    values = {}
+    if not path.exists():
+        return values
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -31,10 +41,16 @@ def load_env_file(path: Path) -> int:
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.split(" #")[0].strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
-            loaded += 1
-    return loaded
+        if key:
+            values.setdefault(key, value)
+    return values
+
+
+def _integer(key: str, value: str) -> int:
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ConfigError(f"{key} must be an integer.") from exc
 
 
 def _int_set(raw: str) -> frozenset[int]:
@@ -47,8 +63,8 @@ def _int_set(raw: str) -> frozenset[int]:
             ids.add(int(part))
         except ValueError as exc:
             raise ConfigError(
-                f"HITL_ALLOWED_USERS must be numeric Telegram user ids; got {part!r}. "
-                "Put your id from @userinfobot, or leave it empty."
+                "HITL_ALLOWED_USERS must contain numeric Telegram user IDs. "
+                "Use your ID from @userinfobot."
             ) from exc
     return frozenset(ids)
 
@@ -88,25 +104,25 @@ class Settings:
         try:
             timeout = float(timeout_raw)
         except ValueError as exc:
-            raise ConfigError(f"HITL_TIMEOUT is not a number: {timeout_raw!r}") from exc
+            raise ConfigError("HITL_TIMEOUT must be a number.") from exc
         chat_raw = e.get("HITL_CHAT_ID", "").strip()
         confirm_raw = e.get("HITL_CONFIRM_WINDOW", "120").strip() or "120"
         try:
             confirm_window = float(confirm_raw)
         except ValueError as exc:
             raise ConfigError(
-                f"HITL_CONFIRM_WINDOW is not a number: {confirm_raw!r}"
+                "HITL_CONFIRM_WINDOW must be a number."
             ) from exc
         return cls(
             bot_token=token,
             allowed_users=_int_set(e.get("HITL_ALLOWED_USERS", "")),
-            chat_id=int(chat_raw) if chat_raw else None,
+            chat_id=_integer("HITL_CHAT_ID", chat_raw) if chat_raw else None,
             db_path=Path(e.get("HITL_DB", "data/hitl.sqlite")),
             audit_path=Path(e.get("HITL_AUDIT_LOG", "data/audit.jsonl")),
             secret=secret,
             default_timeout=timeout,
             api_base=e.get("HITL_API_BASE", "https://api.telegram.org").rstrip("/"),
-            poll_timeout=int(e.get("HITL_POLL_TIMEOUT", "25")),
+            poll_timeout=_integer("HITL_POLL_TIMEOUT", e.get("HITL_POLL_TIMEOUT", "25")),
             log_level=e.get("HITL_LOG_LEVEL", "info").lower(),
             confirm_window=confirm_window,
             webhook_secret=e.get("HITL_WEBHOOK_SECRET", "").strip(),
@@ -118,12 +134,12 @@ class Settings:
     def require_telegram(self) -> None:
         if not self.bot_token:
             raise ConfigError(
-                "TELEGRAM_BOT_TOKEN is not set. Copy .env.sample to .env and fill it in."
+                "TELEGRAM_BOT_TOKEN is not set. Set it in the environment or .env.local for the CLI."
             )
         if not BOT_TOKEN_RE.match(self.bot_token):
             raise ConfigError(
                 "TELEGRAM_BOT_TOKEN does not look like a bot token "
-                "(expected '<digits>:<letters>'). Replace the placeholder in .env "
+                "(expected '<digits>:<letters>'). Replace the placeholder in .env.local or the environment "
                 "with the token @BotFather gave you."
             )
         if not self.secret:

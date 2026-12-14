@@ -16,9 +16,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
+from functools import wraps
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -53,6 +55,7 @@ CREATE TABLE IF NOT EXISTS requests (
     input_value TEXT,
     confirm_at REAL,
     confirm_by INTEGER,
+    confirm_option TEXT,
     details_url TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_requests_token
@@ -88,6 +91,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "input_value": "TEXT",
     "confirm_at": "REAL",
     "confirm_by": "INTEGER",
+    "confirm_option": "TEXT",
     "details_url": "TEXT",
 }
 
@@ -100,8 +104,9 @@ class DuplicateRequest(Exception):
         self.existing = existing
 
 
-def fingerprint_of(prompt: str, options: tuple[Option, ...], context: dict[str, Any]) -> str:
+def fingerprint_of(prompt: str, options: tuple[Option, ...], context: dict[str, Any], **scope: Any) -> str:
     payload = {
+        "scope": scope,
         "prompt": prompt,
         "options": [
             {
@@ -111,6 +116,7 @@ def fingerprint_of(prompt: str, options: tuple[Option, ...], context: dict[str, 
                 "alert": o.alert,
                 "confirm": o.confirm,
                 "url": o.url,
+                "value": o.value,
             }
             for o in options
         ],
@@ -171,7 +177,7 @@ class StoreProtocol(Protocol):
     def set_message_ref(self, request_id: str, chat_id: int, message_id: int) -> None: ...
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float
+        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
     ) -> bool: ...
 
     def decide(
@@ -216,15 +222,26 @@ class StoreProtocol(Protocol):
 
     def claim_update(self, update_id: str | int) -> bool: ...
 
+    def processing_update(self, update_id: str | int) -> AbstractContextManager[bool]: ...
+
     def get_meta(self, key: str) -> str | None: ...
 
     def set_meta(self, key: str, value: str) -> None: ...
+
+
+def _atomic(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._transaction():
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 class Store:
     """SQLite store (the default)."""
 
     def __init__(self, path: Path | str) -> None:
+        self._local = threading.local()
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as conn:
@@ -244,11 +261,34 @@ class Store:
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         """A connection that is always closed (the sqlite3 context manager is not)."""
+        active = getattr(self._local, "connection", None)
+        if active is not None:
+            yield active
+            return
         conn = self._connect()
         try:
             yield conn
         finally:
             conn.close()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """Nested store calls on this thread share the outer commit or rollback."""
+        if getattr(self._local, "connection", None) is not None:
+            yield
+            return
+        with self._connection() as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._local.connection = conn
+            try:
+                yield
+            finally:
+                del self._local.connection
+
+    @contextmanager
+    def processing_update(self, update_id: str | int) -> Iterator[bool]:
+        with self._transaction():
+            yield self.claim_update(update_id)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=10.0, isolation_level=None)
@@ -260,6 +300,7 @@ class Store:
 
     # -- requests -----------------------------------------------------------
 
+    @_atomic
     def create(self, request: Request, token_digest: str | None) -> Request:
         try:
             with self._connection() as conn:
@@ -355,7 +396,7 @@ class Store:
     # -- transitions --------------------------------------------------------
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float
+        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
     ) -> bool:
         """Atomically claim the first of two presses.
 
@@ -366,13 +407,14 @@ class Store:
         cutoff = at - max(0.0, window)
         with self._connection() as conn:
             cur = conn.execute(
-                "UPDATE requests SET confirm_at = ?, confirm_by = ?"
+                "UPDATE requests SET confirm_at = ?, confirm_by = ?, confirm_option = ?"
                 " WHERE id = ? AND status = 'open'"
-                " AND (confirm_at IS NULL OR confirm_at < ? OR confirm_by IS NOT ?)",
-                (at, actor_id, request_id, cutoff, actor_id),
+                " AND (confirm_at IS NULL OR confirm_at < ? OR confirm_by IS NOT ? OR confirm_option IS NOT ?)",
+                (at, actor_id, option_id, request_id, cutoff, actor_id, option_id),
             )
         return cur.rowcount == 1
 
+    @_atomic
     def decide(
         self,
         request_id: str,
@@ -402,7 +444,7 @@ class Store:
         )
         sql = (
             "UPDATE requests SET status = 'resolved', version = version + 1,"
-            " decided_at = ?, decision = ?, confirm_at = NULL, confirm_by = NULL"
+            " decided_at = ?, decision = ?, confirm_at = NULL, confirm_by = NULL, confirm_option = NULL"
             " WHERE id = ? AND status = 'open'"
         )
         args: list[Any] = [at, json.dumps(decision.to_dict(), default=str), request_id]
@@ -421,6 +463,7 @@ class Store:
         )
         return self.get(request_id)
 
+    @_atomic
     def answer_text(
         self,
         request_id: str,
@@ -435,7 +478,7 @@ class Store:
         request = self.get(request_id)
         if request is None or not state.can(request.status, Action.RESOLVE):
             return None
-        if not request.expects_text:
+        if not request.expects_text or request.answer_error(text):
             return None
         decision = Decision(
             status=Status.RESOLVED,
@@ -450,7 +493,7 @@ class Store:
         sql = (
             "UPDATE requests SET status = 'resolved', version = version + 1,"
             " decided_at = ?, decision = ?, input_value = ?,"
-            " confirm_at = NULL, confirm_by = NULL"
+            " confirm_at = NULL, confirm_by = NULL, confirm_option = NULL"
             " WHERE id = ? AND status = 'open'"
         )
         args: list[Any] = [at, json.dumps(decision.to_dict(), default=str), text, request_id]
@@ -465,6 +508,7 @@ class Store:
         self._event(request_id, "answered_text", actor_id, {"chars": len(text)})
         return self.get(request_id)
 
+    @_atomic
     def close(
         self,
         request_id: str,
@@ -484,12 +528,12 @@ class Store:
         payload = (
             decision.to_dict()
             if decision
-            else Decision(status=target, at=at, request_id=request_id).to_dict()
+            else Decision(status=target, at=at, request_id=request_id, reason=reason or None).to_dict()
         )
         with self._connection() as conn:
             cur = conn.execute(
                 "UPDATE requests SET status = ?, version = version + 1, decided_at = ?,"
-                " decision = ?, confirm_at = NULL, confirm_by = NULL"
+                " decision = ?, confirm_at = NULL, confirm_by = NULL, confirm_option = NULL"
                 " WHERE id = ? AND status = 'open'",
                 (target.value, at, json.dumps(payload, default=str), request_id),
             )
@@ -518,6 +562,7 @@ class Store:
                 expired.append(row["id"])
         return expired
 
+    @_atomic
     def record_outcome(self, request_id: str, outcome: dict[str, Any]) -> None:
         with self._connection() as conn:
             conn.execute(
@@ -546,26 +591,20 @@ class Store:
     def _event(
         self, request_id: str, event_type: str, actor_id: int | None, detail: dict[str, Any]
     ) -> None:
+        at = time.time()
         body = json.dumps(
-            {"r": request_id, "t": event_type, "d": detail}, sort_keys=True, default=str
+            {"r": request_id, "t": event_type, "d": detail, "actor": actor_id, "at": at},
+            sort_keys=True, default=str,
         )
         with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = conn.execute(
-                    "SELECT hash FROM events ORDER BY seq DESC LIMIT 1"
-                ).fetchone()
-                prev = row["hash"] if row else None
-                digest = hashlib.sha256(((prev or "") + body).encode("utf-8")).hexdigest()
-                conn.execute(
-                    "INSERT INTO events (request_id, at, type, actor_id, detail, prev_hash, hash)"
-                    " VALUES (?, strftime('%s','now'), ?, ?, ?, ?, ?)",
-                    (request_id, event_type, actor_id, body, prev, digest),
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+            row = conn.execute("SELECT hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+            prev = row["hash"] if row else None
+            digest = hashlib.sha256(((prev or "") + body).encode("utf-8")).hexdigest()
+            conn.execute(
+                "INSERT INTO events (request_id, at, type, actor_id, detail, prev_hash, hash)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (request_id, at, event_type, actor_id, body, prev, digest),
+            )
 
     def events(self, request_id: str) -> list[dict[str, Any]]:
         with self._connection() as conn:
@@ -582,6 +621,12 @@ class Store:
         for row in rows:
             digest = hashlib.sha256(((prev or "") + row["detail"]).encode("utf-8")).hexdigest()
             if row["prev_hash"] != prev or row["hash"] != digest:
+                return False
+            detail = json.loads(row["detail"])
+            if detail["r"] != row["request_id"] or detail["t"] != row["type"]:
+                return False
+            # Legacy events did not bind the actor or time.
+            if "at" in detail and (detail["at"] != row["at"] or detail["actor"] != row["actor_id"]):
                 return False
             prev = row["hash"]
         return True
@@ -629,5 +674,6 @@ def _row_to_request(row: sqlite3.Row) -> Request:
         input_value=row["input_value"],
         confirm_at=row["confirm_at"],
         confirm_by=row["confirm_by"],
+        confirm_option=row["confirm_option"],
         details_url=row["details_url"],
     )

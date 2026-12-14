@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import functools
+import inspect
 from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
@@ -40,25 +41,20 @@ def require_approval(
 ) -> Callable[[F], F]:
     """Block on a human decision before running the wrapped function.
 
-    ``prompt`` may use ``{arg}`` style formatting from the call's keyword
-    arguments; anything missing is left alone rather than raising.
+    ``prompt`` may use ``{arg}`` style formatting from positional or keyword arguments.
+    A missing field stops the call before an incomplete prompt can be sent.
     """
 
     def decorator(func: F) -> F:
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                text = prompt.format(**kwargs)
-            except (KeyError, IndexError):
-                text = prompt
+            bound = inspect.signature(func).bind(*args, **kwargs)
+            bound.apply_defaults()
+            text = prompt.format(*args, **bound.arguments)
             context = (
                 context_from(*args, **kwargs)
                 if context_from
-                else {
-                    "function": func.__name__,
-                    "args": [repr(a)[:200] for a in args],
-                    "kwargs": {k: repr(v)[:200] for k, v in kwargs.items()},
-                }
+                else {"function": func.__name__}
             )
             decision = gateway.ask(
                 text, options, timeout=timeout, source=source, context=context

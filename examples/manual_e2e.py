@@ -1,6 +1,6 @@
 """Manual end-to-end with a real bot. Not part of the test suite.
 
-    cp .env.sample .env      # TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS = your id
+    cp .env.sample .env.local      # TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS = your id
     python examples/manual_e2e.py
 
 It checks the five things a remote approval channel must get right:
@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import sys
 
-from hitlgate import Client, Status
+from pathlib import Path
+
+from hitlgate import Client, Status, load_env_file
 
 
 def pause(msg: str) -> None:
@@ -23,6 +25,7 @@ def pause(msg: str) -> None:
 
 
 def main() -> int:
+    load_env_file(Path(".env.local"))
     with Client() as client:
         print("bot:", client.settings.bot_token.split(":")[0] + ":…")
         print("allow-listed users:", sorted(client.settings.allowed_users))
@@ -40,7 +43,7 @@ def main() -> int:
 
         pause("Test 2: timeout. Do NOT tap anything; wait for the timeout.")
         decision = client.ask("E2E test 2: do not answer this one.", timeout=20, source="e2e")
-        ok2 = decision.status is Status.EXPIRED and decision.option == "deny"
+        ok2 = decision.status is Status.EXPIRED and not decision.approved
         print("  ->", decision.to_dict())
         print("  PASS" if ok2 else "  FAIL: expected expired/deny")
 
@@ -48,7 +51,7 @@ def main() -> int:
         decision = client.ask("E2E test 3: tap Approve twice.", timeout=120, source="e2e")
         ok3 = decision.status is Status.RESOLVED
         print("  ->", decision.to_dict())
-        print("  PASS (first tap wins; you should have seen 'Already resolved.')"
+        print("  PASS (first tap wins; you should have seen 'Already recorded')"
               if ok3 else "  FAIL: expected the first tap to win")
 
         pause("Test 4: stranger. Ask someone else (or a second account) to tap Deny.")

@@ -21,6 +21,8 @@ the same recorded updates through both.
 
 ## 1. Switch the bot
 
+Run `hitl setup --mode webhook` to save settings locally. The first check can report a missing webhook until you register it. Supply the same settings to the receiver through its environment.
+
 Telegram allows **one** update consumer per bot token. Setting a webhook makes
 `getUpdates` return `409 Conflict`, so the switch is explicit:
 
@@ -65,23 +67,17 @@ than accepting unsigned ones.
 | `POST /telegram/webhook`, no secret header | `401` |
 | `POST /telegram/webhook`, wrong secret | `403` |
 | `POST /telegram/webhook`, malformed JSON | `400` |
-| `POST /telegram/webhook`, valid secret, any update | `200` |
+| `POST /telegram/webhook`, valid secret, handled or ignored | `200` |
+| Update could not be committed | `503` |
 | anything else | `404` / `405` |
 
 Rules enforced before or during processing:
 
 1. `X-Telegram-Bot-Api-Secret-Token` is compared in constant time **before** the
    body is parsed (`hmac.compare_digest`).
-2. `update_id` is claimed atomically. Telegram retries are answered `200` and
-   never decide twice; the same is true if two instances race.
-3. A callback is always answered (`answerCallbackQuery`), even when the update is
-   ignored, so the presser never sees a spinner.
-4. An unexpected handler error is logged and still answered `200`, so one bad
-   update cannot cause a retry storm. State changes are conditional, so a manual
-   replay is safe.
-5. The handler returns quickly: one conditional database write plus at most two
-   Bot API calls (`answerCallbackQuery`, `editMessageText`). No sleeps, no
-   polling loop.
+2. SQLite commits the update ID, decision and event together. A failed transaction returns `503` so Telegram can retry.
+3. The runner attempts to acknowledge valid taps after the commit. A failed chat edit cannot roll back a recorded decision. Replays return `200` without deciding twice.
+
 
 ## 3. Who waits?
 
@@ -107,6 +103,8 @@ request = hitl.submit("Deploy?", timeout=900)
 d = hitl.wait_for(request.id, timeout=900)
 ```
 
+An inbound webhook retry replays an update ID. An outbound send with a lost response is different. On `DeliveryUncertain`, persist the request ID from the exception and check the stored state before invoking the job again. Use the same stable idempotency key for automatic retries of the same operation. See [delivery recovery](OPERATIONS.md#recover-from-uncertain-delivery).
+
 From the CLI:
 
 ```bash
@@ -123,7 +121,7 @@ a store both can reach:
 
 | Store | Shared across processes? | Use for |
 |---|---|---|
-| `Store` (SQLite file) | Yes, on one machine / mounted volume | CLI, daemon, single container |
+| `Store` (SQLite file) | Yes, on one host with local storage | CLI, daemon, single container |
 | `MemoryStore` | **No** | Tests, demos, one-shot handlers |
 | Postgres / Redis / DynamoDB / D1 | Yes | Planned; implement `StoreProtocol` |
 
@@ -149,14 +147,12 @@ Resources:
           HITL_ALLOWED_USERS: "123456789"
           HITL_SECRET: !Ref HitlSecret
           HITL_WEBHOOK_SECRET: !Ref WebhookSecret
-          HITL_DB: /mnt/hitl/hitl.sqlite
+          HITL_DB: /tmp/hitl.sqlite  # isolated demo only
 ```
 
 - Warm containers reuse one `TelegramWebhook`, so setup happens once.
-- `/tmp` is per-instance. Use it only for a single-instance demo; for real
-  approvals mount EFS at `/mnt/hitl`, or wait for a network store.
-- The caller that waits must share the same filesystem, or use `get`/`wait_for`
-  against a store it can reach.
+- `/tmp` is per-instance and ephemeral. Separate invocations can see different databases. SQLite on EFS is unsupported.
+- For durable approvals, use a shared transactional store implementation or run the listener and waiter on [one host](OPERATIONS.md).
 - A Function URL must be public; the secret header is the authentication.
 
 ## 5. Vercel
@@ -206,8 +202,7 @@ export default {
 `hitlgate.serverless.cloudflare.handle(...)` runs the same core with a memory
 store, for a smoke test in a Python-capable runtime. It is not a durable
 deployment. D1 support means implementing `StoreProtocol` with conditional
-writes (`INSERT ... ON CONFLICT DO NOTHING` for `claim_update`, an atomic
-`UPDATE ... WHERE status='open'` for `decide`).
+writes and a `processing_update` context that commits the update claim, decision and event together.
 
 ## 7. Docker / any ASGI host
 
@@ -225,16 +220,12 @@ behind HTTPS (the platform's load balancer is fine); Telegram refuses plain HTTP
 
 ## 8. Deployment checklist
 
-1. `hitl telegram info` succeeds.
+1. Stop polling before registering the webhook to avoid a `409 Conflict`.
 2. `curl https://bot.example.com/health` returns `{"ok": true}`.
 3. A POST without the secret header returns `401`; with a wrong one, `403`.
-4. `hitl telegram mode webhook --url ...` prints the secret header value; the
-   server's `HITL_WEBHOOK_SECRET` is identical.
-5. Approve once: the prompt is rewritten and the caller resumes.
-6. Replay the same `update_id` with `curl`: `200`, no second decision.
-7. Let one request expire: status `expired`, reason `timeout`.
-8. Stop polling before registering the webhook (or you get `409 Conflict`).
+4. Register the webhook with the same secret as the receiver. Keep the command output private.
+5. Run `hitl doctor --mode webhook --json` or `hitlgate.doctor(settings, mode="webhook")` on the receiver. Set `HITL_PUBLIC_URL` to check the exact URL. Check custom stores separately.
+6. Approve once: the prompt is rewritten and the caller resumes.
+7. Replay the same `update_id` with `curl`: `200`, no second decision.
+8. Let one request expire: status `expired`, reason `timeout`.
 9. `hitl verify-chain` returns `chain ok` after the smoke test.
-
-The offline suite already covers 1–3 and 5–7 through the ASGI adapter with a
-recording Bot API; the manual list is for the real URL and secret.

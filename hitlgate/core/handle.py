@@ -85,6 +85,11 @@ def handle_press(
         return PressResult("This request does not exist.", alert=True)
 
     if request.status is not Status.OPEN:
+        if (request.decision and request.chat_id == event.chat_id
+                and event.actor_id in settings.allowed_users
+                and request.actor_id in (None, event.actor_id)):
+            summary = render_closed(request, request.decision).splitlines()[0]
+            return _result(request, f"Already recorded #{request.id} · {summary}"[:190], alert=True)
         return _result(request, f"Already {request.status.value}.", alert=True)
 
     if now >= request.expires_at:
@@ -110,11 +115,7 @@ def handle_press(
             changed=True,
         )
 
-    if (
-        event.chat_id is not None
-        and request.chat_id is not None
-        and event.chat_id != request.chat_id
-    ):
+    if request.chat_id is not None and event.chat_id != request.chat_id:
         if audit:
             audit.write(request.id, "wrong_chat", actor_id=event.actor_id, chat_id=event.chat_id)
         return _result(request, "This request was sent to another chat.", alert=True)
@@ -137,7 +138,7 @@ def handle_press(
         return _result(request, "This button opens a link.", alert=True)
 
     if option.confirm and store.begin_confirm(
-        request.id, event.actor_id, now, settings.confirm_window
+        request.id, event.actor_id, now, settings.confirm_window, option.id
     ):
         if audit:
             audit.write(request.id, "confirm_requested", actor_id=event.actor_id, option=option.id)
@@ -230,6 +231,10 @@ def handle_text(
             alert=True,
         )
 
+    error = request.answer_error(text)
+    if error:
+        return _result(request, error, alert=True)
+
     updated = store.answer_text(
         request.id,
         text,
@@ -248,10 +253,9 @@ def handle_text(
             actor_name=event.actor_name,
             chars=len(text),
         )
-    preview = text if len(text) <= 80 else text[:77] + "…"
     return _result(
         request,
-        f"Recorded: {preview}",
+        "",
         chat_text=f"Answer recorded for #{request.id}.",
         changed=True,
     )

@@ -1,5 +1,6 @@
-# Local state (never commit)
+# Local state, live test credentials and private attachments (never commit)
 data/
+.codex-attachments/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

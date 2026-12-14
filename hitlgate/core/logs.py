@@ -21,10 +21,14 @@ import traceback
 class TokenRedactingFilter(logging.Filter):
     """Redact Telegram bot tokens and HMAC signatures from log records."""
 
-    token_pattern = re.compile(r"\d{8,10}:[A-Za-z0-9_-]{30,}")
+    token_pattern = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}")
     signature_pattern = re.compile(r"sha256=[a-fA-F0-9]{64}")
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # httpx formats URL objects lazily, including the token in the path.
+        if record.name == "httpx" and record.args:
+            record.msg = self._redact(record.getMessage())
+            record.args = ()
         if record.msg:
             record.msg = self._redact(str(record.msg))
         if record.args:

@@ -1,7 +1,7 @@
 """Agent tool approval: the wrapped call cannot run unless a human says yes.
 
 Runs offline with the fake transport. Set HITL_REAL=1 to use Telegram instead
-(needs .env with a bot token and an allow-listed user).
+(needs environment variables with a bot token and an allow-listed user).
 
     python examples/agent_tool_approval.py
     HITL_REAL=1 python examples/agent_tool_approval.py
@@ -29,7 +29,7 @@ def build_gateway(settings: Settings) -> Gateway:
 def main() -> None:
     real = os.getenv("HITL_REAL") == "1"
     if real:
-        client = Client()  # Telegram, from .env
+        client = Client()  # Telegram, from the environment
         gateway = client.gateway
     else:
         client = None

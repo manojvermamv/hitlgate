@@ -1,8 +1,8 @@
 """The ``hitl`` command line.
 
 Exit codes (stable, for scripts):
-    0  first option chosen (approve by default)
-    3  any other option chosen (deny by default)
+    0  explicit approval or typed answer
+    3  any other option chosen
     4  expired / timed out
     5  cancelled
     2  usage or configuration error
@@ -15,15 +15,21 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from .config import ConfigError, Settings, load_env_file
-from .core.logs import install_redaction
-from .core.models import Status
+from .channels.base import ChannelError
+from .config import ConfigError, Settings, load_env_file, read_env_file
+from .doctor import Check, DoctorReport, doctor
+from .setup import setup
+from .core.logs import install_redaction, redact_text
+from .core.models import Kind, Status
+from .core.render import execution_status, format_time
+from .core.sanitize import sanitize_value
 from .core.store import Store
 from .gateway import Gateway
 from .sdk.client import Client
@@ -52,6 +58,7 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
 
     Read-only commands must keep working while ``.env`` still holds placeholders.
     """
+    load_env_file(Path(".env.local"))
     load_env_file(Path(".env"))
     db = getattr(args, "db", None) or os.environ.get("HITL_DB") or "data/hitl.sqlite"
     audit = (
@@ -81,6 +88,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"config: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    except (ChannelError, OSError, sqlite3.Error) as exc:
+        print(f"Operation failed: {redact_text(str(exc))}. Check delivery and local storage.",
+              file=sys.stderr)
+        return EXIT_ERROR
     except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -89,7 +100,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_CANCELLED
 
 
+def _preflight(args: argparse.Namespace) -> int:
+    if args.command == "setup" or args.setup:
+        if args.db or args.audit_log:
+            raise ConfigError("Use HITL_DB and HITL_AUDIT_LOG for interactive setup.")
+        report = setup(mode=args.mode)
+    else:
+        try:
+            env = {**read_env_file(Path(".env")), **read_env_file(Path(".env.local")), **os.environ}
+        except (OSError, UnicodeError):
+            error = Check("config", False, "Check permissions and UTF-8 encoding of .env.local and .env.")
+            report = DoctorReport(args.mode, (error,), EXIT_USAGE)
+        else:
+            if args.db:
+                env["HITL_DB"] = args.db
+            if args.audit_log:
+                env["HITL_AUDIT_LOG"] = args.audit_log
+            report = doctor(mode=args.mode, env=env)
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict()))
+    else:
+        for check in report.checks:
+            print(f"[{'ok' if check.ok else 'FAIL'}] {check.name}  {check.message}")
+        if report.exit_code == EXIT_USAGE and report.mode != "local":
+            suffix = " --mode webhook" if report.mode == "webhook" else ""
+            print(f"For interactive bot setup, run hitl doctor --setup{suffix}.")
+        print(f"{report.mode} checks {'passed' if report.ready else 'failed'}.")
+    return report.exit_code
+
+
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.command in ("doctor", "setup"):
+        return _preflight(args)
     if args.command in ("send", "ask"):
         settings = build_settings(args)
         return _send(args, settings) if args.command == "send" else _ask(args, settings)
@@ -124,51 +166,31 @@ def _send(args: argparse.Namespace, settings: Settings) -> int:
 
 def _ask(args: argparse.Namespace, settings: Settings) -> int:
     settings.require_allowlist()
-    options = Client.parse_options(args.option)
-    context = _read_context(args.context)
+    input_type = "text" if args.text else args.input
+    options = Client.parse_options(args.option) if args.option else None
     timeout = parse_duration(args.timeout) if args.timeout else settings.default_timeout
-    if args.submit:
-        client = Client(settings, start=False)
-        try:
-            request = client.submit(
-                args.prompt,
-                options,
-                timeout=timeout,
-                context=context,
-                source=args.source,
-                idempotency_key=args.idem,
-                chat_id=args.chat,
-                input_type="text" if args.text else args.input,
-                details_url=args.details_url,
-            )
+    client = Client(settings, start=False)
+    try:
+        request = client.submit(
+            args.prompt, options, kind=Kind.QUESTION if input_type else Kind.APPROVAL,
+            timeout=timeout, context=_read_context(args.context), source=args.source,
+            idempotency_key=args.idem, chat_id=args.chat, input_type=input_type,
+            details_url=args.details_url,
+        )
+        if args.submit:
             print(request.id)
             return EXIT_OK
-        finally:
-            client.stop()
+        if request.status is Status.OPEN:
+            _waiting(request)
+            client.start()
+        return _report(client.wait_for(request.id, timeout), args)
+    finally:
+        client.stop()
 
-    with Client(settings) as client:
-        if args.text:
-            decision = client.ask_text(
-                args.prompt,
-                timeout=timeout,
-                context=context,
-                source=args.source,
-                idempotency_key=args.idem,
-                chat_id=args.chat,
-            )
-        else:
-            decision = client.ask(
-                args.prompt,
-                options,
-                timeout=timeout,
-                context=context,
-                source=args.source,
-                idempotency_key=args.idem,
-                chat_id=args.chat,
-                input_type=args.input,
-                details_url=args.details_url,
-            )
-    return _report(decision, args, options[0].id)
+
+def _waiting(request) -> None:
+    print(f"Waiting for #{request.id} · expires {format_time(request.expires_at)} · "
+          f"check with hitl get {request.id}", file=sys.stderr, flush=True)
 
 
 def _telegram(args: argparse.Namespace, settings: Settings) -> int:
@@ -221,7 +243,10 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
         client.stop()
 
 
-def _report(decision, args: argparse.Namespace, first_option: str) -> int:
+def _report(decision, args: argparse.Namespace) -> int:
+    if decision.status is Status.OPEN:
+        print(f"Wait ended. Request still open. Check with hitl get {decision.request_id}",
+              file=sys.stderr)
     payload = decision.to_dict()
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -235,13 +260,13 @@ def _report(decision, args: argparse.Namespace, first_option: str) -> int:
             print(f"{decision.status.value}: {decision.option or '-'} ({decision.label or '-'})"
                   + (f" by {who}" if who else "")
                   + (f" [{decision.reason}]" if decision.reason else ""))
-    if decision.status is Status.EXPIRED:
+    if decision.status in (Status.OPEN, Status.EXPIRED):
         return EXIT_TIMEOUT
     if decision.status is Status.CANCELLED:
         return EXIT_CANCELLED
-    if decision.status is Status.RESOLVED and decision.option is None:
+    if decision.status is Status.RESOLVED and decision.option is None and decision.value is not None:
         return EXIT_OK  # a typed answer
-    if decision.status is Status.RESOLVED and decision.option == first_option:
+    if decision.status is Status.RESOLVED and decision.approved:
         return EXIT_OK
     return EXIT_DENIED
 
@@ -255,11 +280,15 @@ def _get(args: argparse.Namespace, store: Store) -> int:
         print(json.dumps(request.public(), indent=2, sort_keys=True, default=str))
     else:
         print(f"{request.id}  {request.status.value}  {request.kind.value}  {request.source}")
-        print(f"prompt: {request.prompt}")
+        print(f"prompt: {sanitize_value(request.prompt)}")
+        if request.status is Status.OPEN:
+            print(f"expires {format_time(request.expires_at)}")
         if request.decision:
-            print(f"decision: {request.decision.to_dict()}")
-        if request.outcome:
-            print(f"outcome: {request.outcome}")
+            print(f"decision: {sanitize_value(request.decision.to_dict())}")
+            if request.decision.approved:
+                print(execution_status(request))
+        if request.outcome is not None:
+            print(f"outcome: {sanitize_value(request.outcome)}")
     return EXIT_OK
 
 
@@ -267,8 +296,11 @@ def _wait_cmd(args: argparse.Namespace, db: Path, audit: Path) -> int:
     local = Settings(db_path=db, audit_path=audit)
     gateway = Gateway(local, Store(db))
     timeout = parse_duration(args.timeout) if args.timeout else None
+    request = gateway.get(args.request_id)
+    if request and request.status is Status.OPEN:
+        _waiting(request)
     decision = gateway.wait_for(args.request_id, timeout)
-    return _report(decision, args, "approve")
+    return _report(decision, args)
 
 
 def _cancel(args: argparse.Namespace, db: Path, audit: Path) -> int:
@@ -288,7 +320,8 @@ def _pending(args: argparse.Namespace, store: Store) -> int:
         print(json.dumps([r.public() for r in rows], indent=2, sort_keys=True, default=str))
         return EXIT_OK
     for request in rows:
-        print(f"{request.id}  {request.source:12}  {request.kind.value:9}  {request.prompt[:60]}")
+        print(f"{request.id}  {sanitize_value(request.source):12}  {request.kind.value:9}  "
+              f"{sanitize_value(request.prompt)[:60]}  expires {format_time(request.expires_at)}")
     print(f"{len(rows)} open")
     return EXIT_OK
 
@@ -311,6 +344,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-level", default="warning")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    check = sub.add_parser("doctor", help="check local storage and Telegram setup")
+    check.add_argument("--mode", choices=["polling", "webhook", "local"], default="polling")
+    output = check.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="noninteractive CI report")
+    output.add_argument("--setup", action="store_true", help="run interactive setup first")
+    wizard = sub.add_parser("setup", help="configure .env.local interactively and run doctor")
+    wizard.add_argument("--mode", choices=["polling", "webhook"], default="polling")
+
     send = sub.add_parser("send", help="send a plain message")
     send.add_argument("text")
     send.add_argument("--chat", type=int)
@@ -318,7 +359,7 @@ def _parser() -> argparse.ArgumentParser:
     ask = sub.add_parser("ask", help="ask and wait for a decision")
     ask.add_argument("prompt")
     ask.add_argument("--option", action="append", metavar="id=Label",
-                     help="repeatable; first option is the approve path")
+                     help="repeatable; only id=approve authorizes")
     ask.add_argument("--timeout", help="30m, 90s, 2h, or seconds")
     ask.add_argument("--context", help="path to a JSON or text block shown with the prompt")
     ask.add_argument("--source", default="cli")

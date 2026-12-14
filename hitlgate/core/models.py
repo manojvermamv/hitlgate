@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -54,6 +55,21 @@ class Option:
         return bool(self.url)
 
 
+BUTTON_LABEL_LIMIT = 64
+
+
+def validate_labels(options: tuple[Option, ...]) -> None:
+    seen = set()
+    for option in options:
+        label = option.label.strip() or option.id.strip()
+        if not label or len(label) > BUTTON_LABEL_LIMIT:
+            raise ValueError(f"button labels must contain 1 to {BUTTON_LABEL_LIMIT} characters")
+        displayed = " ".join(label.casefold().split())
+        if displayed in seen:
+            raise ValueError("button labels must be distinct")
+        seen.add(displayed)
+
+
 APPROVE = Option("approve", "Approve")
 DENY = Option("deny", "Deny")
 
@@ -74,7 +90,7 @@ class Decision:
 
     @property
     def approved(self) -> bool:
-        return self.status is Status.RESOLVED and self.option not in (None, "deny")
+        return self.status is Status.RESOLVED and self.option == "approve"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -130,6 +146,7 @@ class Request:
     input_value: str | None = None
     confirm_at: float | None = None
     confirm_by: int | None = None
+    confirm_option: str | None = None
     details_url: str | None = None
 
     @property
@@ -142,6 +159,18 @@ class Request:
     @property
     def expects_text(self) -> bool:
         return self.input_type in {"text", "number", "rating"}
+
+    def answer_error(self, text: str) -> str | None:
+        if self.input_type == "rating" and text not in ("1", "2", "3", "4", "5"):
+            return "Reply with a whole number from 1 to 5."
+        if self.input_type == "number":
+            try:
+                if math.isfinite(float(text)) and "_" not in text:
+                    return None
+            except ValueError:
+                pass
+            return "Reply with a finite number."
+        return None
 
     def option(self, option_id: str) -> Option | None:
         return next((o for o in self.options if o.id == option_id), None)

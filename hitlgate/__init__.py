@@ -14,6 +14,7 @@ from .channels.base import (
     Capabilities,
     Channel,
     ChannelError,
+    DeliveryUncertain,
     InteractiveChannel,
     PressResult,
 )
@@ -23,6 +24,8 @@ from .config import ConfigError, Settings, load_env_file
 from .core.models import Decision, Kind, Option, Request, Status
 from .core.update import UpdateResult
 from .decorators import ApprovalDenied, require_approval
+from .doctor import DoctorReport, doctor
+from .setup import setup
 from .gateway import Gateway
 from .sdk.client import AsyncClient, Client
 from .stores import MemoryStore, SQLiteStore, open_store
@@ -37,9 +40,13 @@ __all__ = [
     "Capabilities",
     "Channel",
     "ChannelError",
+    "DeliveryUncertain",
     "Client",
     "ConfigError",
     "Decision",
+    "DoctorReport",
+    "doctor",
+    "setup",
     "FakeChannel",
     "FakeTransport",
     "Gateway",

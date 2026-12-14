@@ -9,6 +9,7 @@ lets both modes run the exact same code and be tested from recorded fixtures.
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,41 +62,44 @@ def handle_update(
     dedupe: bool = True,
 ) -> UpdateResult:
     update_id = raw_update.get("update_id")
-    if dedupe and update_id is not None and not store.claim_update(update_id):
-        # Still answer a replayed callback, or Telegram shows a spinner until it
-        # times out. Parsing is pure, so recovering the callback id is safe; the
-        # decision itself is not touched again.
+    claim = (store.processing_update(update_id)
+             if dedupe and update_id is not None else nullcontext(True))
+    with claim as fresh:
+        if not fresh:
+            # Still answer a replayed callback, or Telegram shows a spinner until it
+            # times out. Parsing is pure, so recovering the callback id is safe; the
+            # decision itself is not touched again.
+            event = _parse(raw_update, settings, channel)
+            if isinstance(event, PressEvent):
+                return UpdateResult(
+                    duplicate=True,
+                    press=PressResult("Already processed.", changed=False),
+                    callback_id=event.callback_id,
+                    chat_id=event.chat_id,
+                    message_id=event.message_id,
+                )
+            return UpdateResult(duplicate=True)
+
         event = _parse(raw_update, settings, channel)
+        if event is None:
+            return UpdateResult(ignored=True)
+
         if isinstance(event, PressEvent):
+            press = handle_press(event, store=store, settings=settings, audit=audit, clock=clock)
             return UpdateResult(
-                duplicate=True,
-                press=PressResult("Already processed.", changed=False),
+                action="press",
+                press=press,
                 callback_id=event.callback_id,
                 chat_id=event.chat_id,
                 message_id=event.message_id,
             )
-        return UpdateResult(duplicate=True)
 
-    event = _parse(raw_update, settings, channel)
-    if event is None:
+        if isinstance(event, TextEvent):
+            press = handle_text(event, store=store, settings=settings, audit=audit, clock=clock)
+            # Never edit the human's own reply; only the prompt message is ours.
+            return UpdateResult(action="text", press=press, chat_id=event.chat_id)
+
         return UpdateResult(ignored=True)
-
-    if isinstance(event, PressEvent):
-        press = handle_press(event, store=store, settings=settings, audit=audit, clock=clock)
-        return UpdateResult(
-            action="press",
-            press=press,
-            callback_id=event.callback_id,
-            chat_id=event.chat_id,
-            message_id=event.message_id,
-        )
-
-    if isinstance(event, TextEvent):
-        press = handle_text(event, store=store, settings=settings, audit=audit, clock=clock)
-        # Never edit the human's own reply; only the prompt message is ours.
-        return UpdateResult(action="text", press=press, chat_id=event.chat_id)
-
-    return UpdateResult(ignored=True)
 
 
 __all__ = ["Status", "UpdateResult", "handle_update"]

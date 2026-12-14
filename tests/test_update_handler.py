@@ -223,3 +223,17 @@ def test_confirm_option_needs_two_presses(settings, store) -> None:
     )
     assert second.press.changed
     assert store.get(request.id).decision.option == "delete"
+
+
+@pytest.mark.parametrize("reply_id", [None, 99])
+def test_unlinked_or_mismatched_text_leaves_question_open(settings, store, reply_id):
+    request, _ = make_store_request(store, options=(), input_type="text")
+    raw = reply_update("OK")
+    if reply_id is None:
+        del raw["message"]["reply_to_message"]
+    else:
+        raw["message"]["reply_to_message"]["message_id"] = reply_id
+    assert not handle_update(raw, store=store, settings=settings).decided
+    assert store.get(request.id).status is Status.OPEN
+    assert handle_update(reply_update("OK", update_id=12), store=store, settings=settings).decided
+    assert store.get(request.id).decision.value == "OK"

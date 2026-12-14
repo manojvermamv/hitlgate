@@ -21,6 +21,8 @@ the same recorded updates through both.
 
 ## 1. Switch the bot
 
+Run `hitl setup --mode webhook` to save settings locally. The first check can report a missing webhook until you register it. Supply the same settings to the receiver through its environment.
+
 Telegram allows **one** update consumer per bot token. Setting a webhook makes
 `getUpdates` return `409 Conflict`, so the switch is explicit:
 
@@ -218,16 +220,12 @@ behind HTTPS (the platform's load balancer is fine); Telegram refuses plain HTTP
 
 ## 8. Deployment checklist
 
-1. `hitl telegram info` succeeds.
+1. Stop polling before registering the webhook to avoid a `409 Conflict`.
 2. `curl https://bot.example.com/health` returns `{"ok": true}`.
 3. A POST without the secret header returns `401`; with a wrong one, `403`.
-4. `hitl telegram mode webhook --url ...` prints the secret header value; the
-   server's `HITL_WEBHOOK_SECRET` is identical.
-5. Approve once: the prompt is rewritten and the caller resumes.
-6. Replay the same `update_id` with `curl`: `200`, no second decision.
-7. Let one request expire: status `expired`, reason `timeout`.
-8. Stop polling before registering the webhook (or you get `409 Conflict`).
+4. Register the webhook with the same secret as the receiver. Keep the command output private.
+5. Run `hitl doctor --mode webhook --json` or `hitlgate.doctor(settings, mode="webhook")` on the receiver. Set `HITL_PUBLIC_URL` to check the exact URL. Check custom stores separately.
+6. Approve once: the prompt is rewritten and the caller resumes.
+7. Replay the same `update_id` with `curl`: `200`, no second decision.
+8. Let one request expire: status `expired`, reason `timeout`.
 9. `hitl verify-chain` returns `chain ok` after the smoke test.
-
-The offline suite already covers 1–3 and 5–7 through the ASGI adapter with a
-recording Bot API; the manual list is for the real URL and secret.

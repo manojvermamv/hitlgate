@@ -4,7 +4,9 @@ Use this setup for several scripts on one trusted host. The listener and the job
 
 ## Set up
 
-Install the package as described in the README. Use a dedicated bot and a private chat. Start a conversation with the bot before sending a prompt. In each shell, run from the same project directory and load the same settings. The CLI reads the process environment first, then `.env.local`, then `.env`. Put credentials only in the environment or the ignored local file. For Python, export the variables or explicitly call `load_env_file(Path(".env.local"))` before constructing a client.
+[Install hitlgate](../README.md#install). Create a dedicated bot with @BotFather and press **Start** in its private chat. Run `hitl setup` or `hitl doctor --setup` from a trusted directory. The wizard hides your token and asks before saving to `.env.local`. Keep this file out of version control.
+
+Use the same working directory and settings in every shell. The CLI reads process variables first, then `.env.local`, then `.env`. Set both paths in the listener and job shells.
 
 ```bash
 umask 077
@@ -16,8 +18,7 @@ export HITL_AUDIT_LOG="$HOME/.local/state/hitlgate/audit.jsonl"
 In the listener shell, run the following commands. Starting `serve` removes any webhook registered for this bot. Avoid using a bot that another service relies on.
 
 ```bash
-hitl telegram info
-hitl serve
+hitl doctor && hitl serve
 ```
 
 In a job shell with the same environment, submit a harmless test. The first command returns a request ID. Only the wait command establishes approval for this button-only request.
@@ -29,6 +30,22 @@ printf 'Approved request %s\n' "$id"
 ```
 
 Use a process supervisor to restart the listener after a reboot. While it is running, avoid standalone blocking `hitl ask` commands and default Python clients on that bot. Use `Client(start=False)` with `try/finally` and `client.stop()` for a Python job. Entering the client as a context manager starts polling.
+
+## Diagnose setup
+
+Run `hitl doctor` as the service user with the same environment as the job. It never prompts or changes Telegram registration. Exit **0** means checks passed, **1** means a storage or Telegram check failed, and **2** means a configuration or usage error. Only an approval can authorize work.
+
+| Situation | What to do |
+|---|---|
+| Missing or incorrect credentials | Run `hitl doctor --setup`. Enter keeps a value. Type `-` to clear an optional value. Change exported variables in the shell or secret manager. |
+| Chat unavailable | Press **Start** in the private chat or add the bot to the group. A private recipient must be an approver. A blank chat ID selects the lowest allowed user ID. |
+| Shell or CI | Inject secrets through the runner and use `hitl doctor --json`. Stop on a nonzero exit. The report includes `ready`, `mode`, `exit_code` and individual `checks`. |
+| Webhook deployment | Run [`hitl doctor --mode webhook`](SERVERLESS.md#1-switch-the-bot) after registration. |
+| Local storage only | Run `hitl doctor --mode local` without bot credentials. Use `--db` and `--audit-log` before `doctor` to override paths. |
+
+**Python** can run `hitlgate.setup()` interactively. It leaves the process environment unchanged. Export the settings or call `load_env_file(Path(".env.local"))` before `hitlgate.doctor()`. With explicit settings, use `report = hitlgate.doctor(settings)` or `report = await asyncio.to_thread(hitlgate.doctor, settings)`. Check `report.ready` before starting the client.
+
+**What a pass means** — Doctor briefly takes a SQLite write lock and rolls back, opens an existing audit file for append without writing, and uses temporary probes for missing files. It cannot verify that processes share storage. Telegram checks use only `getMe`, `getChat` and `getWebhookInfo`. Use the smoke test above to verify actual delivery and replies. Doctor cannot detect another poller or verify the deployed webhook secret.
 
 ## What happened?
 

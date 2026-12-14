@@ -122,22 +122,17 @@ python -m venv .venv
 # Windows
 .venv\Scripts\Activate.ps1
 pip install -e .
-Copy-Item .env.sample .env.local
 ```
 
 ```bash
 # Linux / macOS
 source .venv/bin/activate
 pip install -e .
-cp .env.sample .env.local
 ```
 
-Edit `.env.local` and set the two required values:
+Press **Start** in your bot’s Telegram chat, then run `hitl setup`. The wizard asks for your token and approver IDs, confirms before saving to `.env.local`, and checks the connection.
 
-```dotenv
-TELEGRAM_BOT_TOKEN=123456789:AA...
-HITL_ALLOWED_USERS=123456789
-```
+For manual setup, copy `.env.sample` to `.env.local` and set `TELEGRAM_BOT_TOKEN` and `HITL_ALLOWED_USERS`.
 
 > [!IMPORTANT]
 > `.env` in this repository is a **placeholder file** committed on purpose, so a clone lists every setting it needs. Never put a real bot token in a tracked file: put real values in `.env.local` (git-ignored) or the environment. `scripts/check_secrets.py` runs from `.githooks/pre-commit` and refuses a commit that contains a live credential.
@@ -148,11 +143,7 @@ Enable the guard once per clone:
 git config core.hooksPath .githooks
 ```
 
-Check the connection:
-
-```bash
-hitl telegram info
-```
+Run `hitl doctor` to [check your setup](docs/OPERATIONS.md#diagnose-setup) without sending a message.
 
 ---
 
@@ -223,6 +214,8 @@ with Client() as hitl:
 
 | I want to … | Python | CLI |
 |---|---|---|
+| Set up the bot | `hitlgate.setup()` | `hitl setup` |
+| Check readiness | `hitlgate.doctor()` | `hitl doctor` |
 | Ask for approval | `hitl.ask("Deploy?")` | `hitl ask "Deploy?" --timeout 10m` |
 | Ask for text | `hitl.ask_text("Incident id?")` | `hitl ask "Incident id?" --text` |
 | Custom buttons | `hitl.ask(prompt, options=[...])` | `hitl ask prompt --option eu="EU" --option deny="Deny"` |
@@ -303,7 +296,7 @@ hitl ask "Deploy ${TAG} to production?" --timeout 15m || exit $?
 kubectl set image deployment/api api="registry/api:${TAG}"
 ```
 
-Exit codes are the contract:
+**`hitl ask` exit codes**
 
 | Code | Meaning |
 |---:|---|

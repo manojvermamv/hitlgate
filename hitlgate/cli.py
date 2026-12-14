@@ -23,7 +23,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from .channels.base import ChannelError
-from .config import ConfigError, Settings, load_env_file
+from .config import ConfigError, Settings, load_env_file, read_env_file
+from .doctor import Check, DoctorReport, doctor
+from .setup import setup
 from .core.logs import install_redaction, redact_text
 from .core.models import Kind, Status
 from .core.render import execution_status, format_time
@@ -98,7 +100,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_CANCELLED
 
 
+def _preflight(args: argparse.Namespace) -> int:
+    if args.command == "setup" or args.setup:
+        if args.db or args.audit_log:
+            raise ConfigError("Use HITL_DB and HITL_AUDIT_LOG for interactive setup.")
+        report = setup(mode=args.mode)
+    else:
+        try:
+            env = {**read_env_file(Path(".env")), **read_env_file(Path(".env.local")), **os.environ}
+        except (OSError, UnicodeError):
+            error = Check("config", False, "Check permissions and UTF-8 encoding of .env.local and .env.")
+            report = DoctorReport(args.mode, (error,), EXIT_USAGE)
+        else:
+            if args.db:
+                env["HITL_DB"] = args.db
+            if args.audit_log:
+                env["HITL_AUDIT_LOG"] = args.audit_log
+            report = doctor(mode=args.mode, env=env)
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict()))
+    else:
+        for check in report.checks:
+            print(f"[{'ok' if check.ok else 'FAIL'}] {check.name}  {check.message}")
+        if report.exit_code == EXIT_USAGE and report.mode != "local":
+            suffix = " --mode webhook" if report.mode == "webhook" else ""
+            print(f"For interactive bot setup, run hitl doctor --setup{suffix}.")
+        print(f"{report.mode} checks {'passed' if report.ready else 'failed'}.")
+    return report.exit_code
+
+
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.command in ("doctor", "setup"):
+        return _preflight(args)
     if args.command in ("send", "ask"):
         settings = build_settings(args)
         return _send(args, settings) if args.command == "send" else _ask(args, settings)
@@ -310,6 +343,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--audit-log", help="JSONL path (default: HITL_AUDIT_LOG)")
     parser.add_argument("--log-level", default="warning")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    check = sub.add_parser("doctor", help="check local storage and Telegram setup")
+    check.add_argument("--mode", choices=["polling", "webhook", "local"], default="polling")
+    output = check.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="noninteractive CI report")
+    output.add_argument("--setup", action="store_true", help="run interactive setup first")
+    wizard = sub.add_parser("setup", help="configure .env.local interactively and run doctor")
+    wizard.add_argument("--mode", choices=["polling", "webhook"], default="polling")
 
     send = sub.add_parser("send", help="send a plain message")
     send.add_argument("text")

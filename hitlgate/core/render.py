@@ -16,7 +16,6 @@ from .sanitize import sanitize_value
 
 TELEGRAM_LIMIT = 4096
 SAFE_LIMIT = 3800  # room for the button labels and Telegram's own padding
-ANSWER_SHOWN = 800
 
 
 def render(request: Request) -> str:
@@ -32,12 +31,13 @@ def render(request: Request) -> str:
         parts.append(block)
     if request.details_url:
         parts.append("")
-        parts.append(f"Details: {request.details_url}")
+        parts.append(f"Details: {sanitize_value(request.details_url)}")
     if request.expects_text:
         parts.append("")
-        parts.append("Reply to this message with your answer.")
+        hint = {"rating": "a whole number from 1 to 5", "number": "a finite number"}
+        parts.append(f"Reply to this message with {hint.get(request.input_type, 'your answer')}.")
     parts.append("")
-    parts.append(f"expires {_when(request.expires_at)}" + f"  src {request.source}")
+    parts.append(f"expires {format_time(request.expires_at)}" + f"  src {sanitize_value(request.source)}")
     return "\n".join(parts)
 
 
@@ -56,24 +56,38 @@ def render_deny_only(request: Request, text: str | None = None) -> str:
     )
 
 
+def execution_status(request: Request) -> str:
+    """Only an explicit boolean outcome attests success or failure."""
+    if request.outcome is None:
+        return "Execution unreported"
+    ok = request.outcome.get("ok")
+    if ok is True:
+        return "Execution succeeded"
+    if ok is False:
+        return "Execution failed"
+    return "Outcome recorded · check the job for details"
+
+
 def render_closed(request: Request, decision: Decision | None) -> str:
-    """What replaces the message once the buttons are gone."""
+    """Keep the action visible without repeating typed answers or job output."""
     if decision and decision.status.value == "resolved":
-        if decision.value is not None and decision.option is None:
-            answer = str(decision.value)
-            if len(answer) > ANSWER_SHOWN:
-                answer = answer[:ANSWER_SHOWN] + "…"
-            who = decision.actor_name or (
-                f"user {decision.actor_id}" if decision.actor_id else "a human"
-            )
-            return f"Answer from {who}:\n{answer}\n\n#{request.id}"
-        who = decision.actor_name or (
-            f"user {decision.actor_id}" if decision.actor_id else "a human"
-        )
-        return f"{decision.label or decision.option} — by {who}\n\n#{request.id}"
-    if decision and decision.status.value == "expired":
-        return f"Expired with no answer. Denied by timeout.\n\n#{request.id}"
-    return f"Cancelled.\n\n#{request.id}"
+        who = decision.actor_name or f"user {decision.actor_id}"
+        if decision.approved:
+            title = f"Approved by {who} · {execution_status(request)}"
+        elif decision.option == "deny":
+            title = f"Denied by {who}"
+        elif decision.option is None:
+            title = f"Answer recorded from {who}"
+        else:
+            title = f"Selected {decision.label or decision.option} by {who}"
+    elif decision and decision.status.value == "expired":
+        title = "Expired with no answer. Denied by timeout."
+    else:
+        title = "Cancelled."
+    prompt = sanitize_value(request.prompt)
+    if len(prompt) > 500:
+        prompt = prompt[:499] + "…"
+    return f"{sanitize_value(title)}\n{prompt}\n\n#{request.id} · {sanitize_value(request.source)}"
 
 
 def chunk(text: str, limit: int = SAFE_LIMIT) -> list[str]:
@@ -98,7 +112,7 @@ def chunk(text: str, limit: int = SAFE_LIMIT) -> list[str]:
     return chunks
 
 
-def _when(epoch: float) -> str:
+def format_time(epoch: float) -> str:
     if not epoch:
         return "never"
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(epoch))

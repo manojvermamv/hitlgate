@@ -85,6 +85,11 @@ def handle_press(
         return PressResult("This request does not exist.", alert=True)
 
     if request.status is not Status.OPEN:
+        if (request.decision and request.chat_id == event.chat_id
+                and event.actor_id in settings.allowed_users
+                and request.actor_id in (None, event.actor_id)):
+            summary = render_closed(request, request.decision).splitlines()[0]
+            return _result(request, f"Already recorded #{request.id} · {summary}"[:190], alert=True)
         return _result(request, f"Already {request.status.value}.", alert=True)
 
     if now >= request.expires_at:
@@ -248,10 +253,9 @@ def handle_text(
             actor_name=event.actor_name,
             chars=len(text),
         )
-    preview = text if len(text) <= 80 else text[:77] + "…"
     return _result(
         request,
-        f"Recorded: {preview}",
+        "",
         chat_text=f"Answer recorded for #{request.id}.",
         changed=True,
     )

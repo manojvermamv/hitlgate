@@ -28,7 +28,11 @@ def poll_forever(channel, stop) -> None:
             updates = channel.api.get_updates(offset, channel.settings.poll_timeout)
             backoff = 1.0
         except Exception as exc:  # noqa: BLE001 - a poller must not die
-            log.warning("telegram poll failed: %s", exc)
+            if "409" in str(exc) or "conflict" in str(exc).lower():
+                log.warning("Telegram polling conflict. Use one listener per bot. "
+                            "For shared jobs use ask --submit and wait with the same database.")
+            else:
+                log.warning("telegram poll failed: %s", exc)
             stop.wait(backoff)
             backoff = min(backoff * 2, 30.0)
             continue

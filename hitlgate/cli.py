@@ -15,15 +15,19 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from .channels.base import ChannelError
 from .config import ConfigError, Settings, load_env_file
-from .core.logs import install_redaction
-from .core.models import Status
+from .core.logs import install_redaction, redact_text
+from .core.models import Kind, Status
+from .core.render import execution_status, format_time
+from .core.sanitize import sanitize_value
 from .core.store import Store
 from .gateway import Gateway
 from .sdk.client import Client
@@ -52,6 +56,7 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
 
     Read-only commands must keep working while ``.env`` still holds placeholders.
     """
+    load_env_file(Path(".env.local"))
     load_env_file(Path(".env"))
     db = getattr(args, "db", None) or os.environ.get("HITL_DB") or "data/hitl.sqlite"
     audit = (
@@ -81,6 +86,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"config: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    except (ChannelError, OSError, sqlite3.Error) as exc:
+        print(f"Operation failed: {redact_text(str(exc))}. Check delivery and local storage.",
+              file=sys.stderr)
+        return EXIT_ERROR
     except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -124,51 +133,31 @@ def _send(args: argparse.Namespace, settings: Settings) -> int:
 
 def _ask(args: argparse.Namespace, settings: Settings) -> int:
     settings.require_allowlist()
-    options = Client.parse_options(args.option)
-    context = _read_context(args.context)
+    input_type = "text" if args.text else args.input
+    options = Client.parse_options(args.option) if args.option else None
     timeout = parse_duration(args.timeout) if args.timeout else settings.default_timeout
-    if args.submit:
-        client = Client(settings, start=False)
-        try:
-            request = client.submit(
-                args.prompt,
-                options,
-                timeout=timeout,
-                context=context,
-                source=args.source,
-                idempotency_key=args.idem,
-                chat_id=args.chat,
-                input_type="text" if args.text else args.input,
-                details_url=args.details_url,
-            )
+    client = Client(settings, start=False)
+    try:
+        request = client.submit(
+            args.prompt, options, kind=Kind.QUESTION if input_type else Kind.APPROVAL,
+            timeout=timeout, context=_read_context(args.context), source=args.source,
+            idempotency_key=args.idem, chat_id=args.chat, input_type=input_type,
+            details_url=args.details_url,
+        )
+        if args.submit:
             print(request.id)
             return EXIT_OK
-        finally:
-            client.stop()
+        if request.status is Status.OPEN:
+            _waiting(request)
+            client.start()
+        return _report(client.wait_for(request.id, timeout), args)
+    finally:
+        client.stop()
 
-    with Client(settings) as client:
-        if args.text:
-            decision = client.ask_text(
-                args.prompt,
-                timeout=timeout,
-                context=context,
-                source=args.source,
-                idempotency_key=args.idem,
-                chat_id=args.chat,
-            )
-        else:
-            decision = client.ask(
-                args.prompt,
-                options,
-                timeout=timeout,
-                context=context,
-                source=args.source,
-                idempotency_key=args.idem,
-                chat_id=args.chat,
-                input_type=args.input,
-                details_url=args.details_url,
-            )
-    return _report(decision, args)
+
+def _waiting(request) -> None:
+    print(f"Waiting for #{request.id} · expires {format_time(request.expires_at)} · "
+          f"check with hitl get {request.id}", file=sys.stderr, flush=True)
 
 
 def _telegram(args: argparse.Namespace, settings: Settings) -> int:
@@ -222,6 +211,9 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _report(decision, args: argparse.Namespace) -> int:
+    if decision.status is Status.OPEN:
+        print(f"Wait ended. Request still open. Check with hitl get {decision.request_id}",
+              file=sys.stderr)
     payload = decision.to_dict()
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -255,11 +247,15 @@ def _get(args: argparse.Namespace, store: Store) -> int:
         print(json.dumps(request.public(), indent=2, sort_keys=True, default=str))
     else:
         print(f"{request.id}  {request.status.value}  {request.kind.value}  {request.source}")
-        print(f"prompt: {request.prompt}")
+        print(f"prompt: {sanitize_value(request.prompt)}")
+        if request.status is Status.OPEN:
+            print(f"expires {format_time(request.expires_at)}")
         if request.decision:
-            print(f"decision: {request.decision.to_dict()}")
-        if request.outcome:
-            print(f"outcome: {request.outcome}")
+            print(f"decision: {sanitize_value(request.decision.to_dict())}")
+            if request.decision.approved:
+                print(execution_status(request))
+        if request.outcome is not None:
+            print(f"outcome: {sanitize_value(request.outcome)}")
     return EXIT_OK
 
 
@@ -267,6 +263,9 @@ def _wait_cmd(args: argparse.Namespace, db: Path, audit: Path) -> int:
     local = Settings(db_path=db, audit_path=audit)
     gateway = Gateway(local, Store(db))
     timeout = parse_duration(args.timeout) if args.timeout else None
+    request = gateway.get(args.request_id)
+    if request and request.status is Status.OPEN:
+        _waiting(request)
     decision = gateway.wait_for(args.request_id, timeout)
     return _report(decision, args)
 
@@ -288,7 +287,8 @@ def _pending(args: argparse.Namespace, store: Store) -> int:
         print(json.dumps([r.public() for r in rows], indent=2, sort_keys=True, default=str))
         return EXIT_OK
     for request in rows:
-        print(f"{request.id}  {request.source:12}  {request.kind.value:9}  {request.prompt[:60]}")
+        print(f"{request.id}  {sanitize_value(request.source):12}  {request.kind.value:9}  "
+              f"{sanitize_value(request.prompt)[:60]}  expires {format_time(request.expires_at)}")
     print(f"{len(rows)} open")
     return EXIT_OK
 

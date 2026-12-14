@@ -80,6 +80,8 @@ class Client:
 
     def stop(self) -> None:
         self._stop.set()
+        if not self._threads and hasattr(self.transport, "close_api"):
+            self.transport.close_api()
         for thread in self._threads:
             thread.join(timeout=self.settings.poll_timeout + 5)
         self._threads.clear()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CLI in a shell script: gate a deploy on a human, fail closed on timeout.
 #
-#   cp .env.sample .env    # fill TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS
+#   cp .env.sample .env.local    # fill TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS
 #   ./examples/cli_shell.sh staging
 #
 # Exit codes: 0 approved, 3 denied, 4 timed out, 5 cancelled, 2 config error.

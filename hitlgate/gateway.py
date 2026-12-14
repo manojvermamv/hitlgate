@@ -32,7 +32,7 @@ from .core.models import (
     Status,
     new_id,
 )
-from .core.render import SAFE_LIMIT, fits, render, render_deny_only
+from .core.render import SAFE_LIMIT, fits, render, render_closed, render_deny_only
 from .core.store import DuplicateRequest, Store, StoreProtocol, fingerprint_of
 from .core.tokens import new_token, token_hash
 from .transports.base import Transport
@@ -420,8 +420,17 @@ class Gateway:
 
     def record_outcome(self, request_id: str, outcome: dict[str, Any]) -> None:
         """A human authorised; this is whether the operation actually worked."""
+        request = self.store.get(request_id)
+        if not request or not request.decision or not request.decision.approved:
+            raise ValueError("record_outcome requires an approved request")
         self.store.record_outcome(request_id, outcome)
         self.audit.write(request_id, "outcome", outcome=outcome)
+        request.outcome = outcome
+        if self.transport is not None:
+            try:
+                self.transport.close(request, request.decision, render_closed(request, request.decision))
+            except Exception:
+                log.warning("Outcome saved for %s but message update failed", request_id)
 
     def send_message(
         self,

@@ -118,12 +118,12 @@ class Settings:
     def require_telegram(self) -> None:
         if not self.bot_token:
             raise ConfigError(
-                "TELEGRAM_BOT_TOKEN is not set. Copy .env.sample to .env and fill it in."
+                "TELEGRAM_BOT_TOKEN is not set. Set it in the environment or .env.local for the CLI."
             )
         if not BOT_TOKEN_RE.match(self.bot_token):
             raise ConfigError(
                 "TELEGRAM_BOT_TOKEN does not look like a bot token "
-                "(expected '<digits>:<letters>'). Replace the placeholder in .env "
+                "(expected '<digits>:<letters>'). Replace the placeholder in .env.local or the environment "
                 "with the token @BotFather gave you."
             )
         if not self.secret:

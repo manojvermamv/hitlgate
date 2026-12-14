@@ -61,7 +61,7 @@ def main() -> None:
     option = Option(
         "rotate",
         "Rotate now",
-        popup="Rotating the prod key now",
+        popup="Rotation selected",
         alert=True,
         value={"scope": "prod", "kid": "k-2026-12"},
     )

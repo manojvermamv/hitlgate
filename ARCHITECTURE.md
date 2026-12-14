@@ -93,14 +93,14 @@ retried webhooks and crash-restart-replay harmless.
 | `token_hash` | SHA-256 of the one-time token; the token itself is never stored |
 | `idempotency_key` | unique per `(source, key)` |
 | `input_type`, `input_value` | typed answers: `text`, `number`, `rating`; the reply |
-| `confirm_at`, `confirm_by` | first press of a `confirm=True` option |
+| `confirm_at`, `confirm_by`, `confirm_option` | first press of a `confirm=True` option |
 | `details_url` | optional link shown with the prompt |
 | `expires_at`, `decided_at`, `decision`, `message_id`, `outcome` | lifecycle |
 
 `events` — append-only, hash-chained:
 
 ```
-hash_n = sha256(hash_{n-1} || canonical_json({r, t, d}))
+hash_n = sha256(hash_{n-1} || sorted_json({r, t, d, actor, at}))
 ```
 
 `verify_chain()` recomputes the whole chain. `hitl verify-chain` exposes it. It
@@ -118,7 +118,7 @@ Two unique indexes do real work:
 
 - `ux_requests_token` — a token belongs to at most one request.
 - `ux_requests_idem(source, idempotency_key)` — a retried job joins the first
-  request instead of spamming the human twice.
+  request only when the full fingerprint matches. Changed requests conflict.
 
 ---
 
@@ -150,7 +150,7 @@ For a process that cannot block (a serverless function), `submit()` creates and
 delivers the request and returns it; `wait_for(id)` blocks later. The webhook
 decides in between. `get(id)` and `cancel(id)` always work without a waiter.
 
-Timeout path: the waiter wakes with no result, re-reads the row, and if it is
+A shorter local wait returns open with `wait_timeout`. At request expiry the waiter wakes with no result, re-reads the row, and if it is
 still `open` writes `expired` (option defaults to `deny`) then rewrites the
 message to "Expired with no answer. Denied by timeout."
 
@@ -171,7 +171,7 @@ A press is accepted only if **all** of these hold, in this order:
 5. `chat_id` equals the chat the prompt was sent to.
 6. If the request is assigned, `actor_id` matches the assignee.
 7. `actor_id` is in `HITL_ALLOWED_USERS`.
-8. For `confirm=True`, the first eligible press only records `(actor, time)`;
+8. For `confirm=True`, the first eligible press only records `(actor, option, time)`;
    the same person must press again inside `HITL_CONFIRM_WINDOW`.
 
 Anything else is refused with a toast and logged (`not_allowed`, `wrong_chat`,
@@ -187,7 +187,7 @@ Webhook-specific rules, all enforced in `channels/telegram/webhook.py`:
   and two racing instances cannot both decide.
 - `answerCallbackQuery` is called for every callback, including ignored ones.
 - The endpoint returns quickly and returns 200 for handled/ignored/replayed
-  updates; only malformed JSON is 400.
+  updates. Malformed JSON returns 400 and a failed transaction returns 503.
 
 Other properties:
 
@@ -206,7 +206,7 @@ Other properties:
   `os.write` on an `O_APPEND` fd opened `0600`. It never raises.
 - **Deny only when oversized**: if the rendered prompt exceeds the channel's
   text budget (3800 chars by default; `capabilities.max_text_length - 296`), the
-  only button offered is Deny and the text says why. A truncated action is never
+  only button offered is Deny. Without a denial option the gateway refuses delivery. A truncated action is never
   approvable. This is openalgo's rule, reimplemented.
 - **URL buttons decide nothing.** An `Option` with `url` renders a link and has
   no callback; a forged press on it is refused.

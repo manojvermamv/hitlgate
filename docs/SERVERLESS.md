@@ -65,23 +65,17 @@ than accepting unsigned ones.
 | `POST /telegram/webhook`, no secret header | `401` |
 | `POST /telegram/webhook`, wrong secret | `403` |
 | `POST /telegram/webhook`, malformed JSON | `400` |
-| `POST /telegram/webhook`, valid secret, any update | `200` |
+| `POST /telegram/webhook`, valid secret, handled or ignored | `200` |
+| Update could not be committed | `503` |
 | anything else | `404` / `405` |
 
 Rules enforced before or during processing:
 
 1. `X-Telegram-Bot-Api-Secret-Token` is compared in constant time **before** the
    body is parsed (`hmac.compare_digest`).
-2. `update_id` is claimed atomically. Telegram retries are answered `200` and
-   never decide twice; the same is true if two instances race.
-3. A callback is always answered (`answerCallbackQuery`), even when the update is
-   ignored, so the presser never sees a spinner.
-4. An unexpected handler error is logged and still answered `200`, so one bad
-   update cannot cause a retry storm. State changes are conditional, so a manual
-   replay is safe.
-5. The handler returns quickly: one conditional database write plus at most two
-   Bot API calls (`answerCallbackQuery`, `editMessageText`). No sleeps, no
-   polling loop.
+2. SQLite commits the update ID, decision and event together. A failed transaction returns `503` so Telegram can retry.
+3. The runner attempts to acknowledge valid taps after the commit. A failed chat edit cannot roll back a recorded decision. Replays return `200` without deciding twice.
+
 
 ## 3. Who waits?
 

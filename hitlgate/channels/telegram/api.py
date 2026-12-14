@@ -16,7 +16,7 @@ from typing import Any, Self
 import httpx
 
 from ...config import Settings
-from ...core.logs import redact_text
+from ...core.logs import TokenRedactingFilter, redact_text
 from ..base import ChannelError, DeliveryUncertain
 
 log = logging.getLogger("hitlgate.telegram")
@@ -31,6 +31,9 @@ ALLOWED_UPDATES = ("message", "callback_query")
 class BotApi:
     def __init__(self, settings: Settings, client: httpx.Client | None = None) -> None:
         settings.require_telegram()
+        logger = logging.getLogger("httpx")
+        if not any(isinstance(f, TokenRedactingFilter) for f in logger.filters):
+            logger.addFilter(TokenRedactingFilter())
         self.settings = settings
         self._client = client or httpx.Client(timeout=httpx.Timeout(40.0, connect=10.0))
         self._owns_client = client is None

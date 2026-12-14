@@ -1,8 +1,8 @@
 """AWS Lambda handler for API Gateway HTTP API v2 / Function URL.
 
 Warm containers reuse one webhook service, so the SQLite connection setup and
-settings parsing happen once. Point the function at a writable filesystem (EFS
-for multi-instance, or a single instance with ``/tmp`` for a demo).
+settings parsing happen once. Use ``/tmp`` for an isolated demo only. SQLite on
+a network filesystem is unsupported. See docs/SERVERLESS.md for storage limits.
 
     # serverless.yml / SAM
     Handler: hitlgate.serverless.aws_lambda.handler
@@ -15,7 +15,7 @@ import base64
 import json
 from typing import Any
 
-from .asgi import HEALTH_PATH, WEBHOOK_PATH, build_webhook
+from .asgi import HEALTH_PATH, WEBHOOK_PATH, build_webhook, webhook_paths
 
 _webhook = None
 
@@ -40,7 +40,7 @@ def handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any]:
     http = (event.get("requestContext") or {}).get("http") or {}
     method = (http.get("method") or event.get("httpMethod") or "POST").upper()
     path = event.get("rawPath") or event.get("path") or WEBHOOK_PATH
-    on_webhook = path.rstrip("/").endswith(WEBHOOK_PATH)
+    on_webhook = path.rstrip("/").endswith(webhook_paths(webhook))
     on_health = path.rstrip("/").endswith(HEALTH_PATH)
 
     if method == "GET" and on_health:

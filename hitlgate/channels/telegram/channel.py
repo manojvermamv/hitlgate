@@ -11,7 +11,7 @@ import threading
 from collections.abc import Sequence
 from typing import Any
 
-from ...config import Settings
+from ...config import ConfigError, Settings
 from ...core.audit import AuditLog
 from ...core.handle import (
     PressResult,
@@ -21,6 +21,7 @@ from ...core.handle import (
 from ...core.models import Decision, Option, Request
 from ...core.render import chunk
 from ...core.store import StoreProtocol
+from ...core.tokens import token_hash
 from ..base import Capabilities, ChannelError
 from .api import BotApi
 from .parse import callback_id as _callback_id
@@ -166,10 +167,18 @@ class TelegramChannel:
             self.send_text(result.toast, chat_id=chat_id)
         if result.chat_text and chat_id:
             self.send_text(result.chat_text, chat_id=chat_id)
-        if result.replace_text and chat_id and message_id:
-            self._edit_decision(result.request_id, int(chat_id), int(message_id), result.replace_text)
+        if result.replace_text and result.request_id:
+            request = self.store.get(result.request_id)
+            if (request and request.chat_id and request.message_id
+                    and (chat_id, message_id) == (request.chat_id, request.message_id)):
+                self._edit_decision(request.id, request.chat_id, request.message_id, result.replace_text)
 
     # -- mode management ----------------------------------------------------
+
+    def check_polling(self) -> None:
+        info = self.api.call("getWebhookInfo", timeout=5)
+        if not isinstance(info, dict) or info.get("url") != "":
+            raise ConfigError("Polling requires an empty webhook registration. Check the bot with doctor.")
 
     def use_polling(self, *, drop_pending: bool = False) -> None:
         """Make sure no webhook is registered, or getUpdates returns 409."""
@@ -193,6 +202,10 @@ class TelegramChannel:
         if event is None:
             return None
         if hasattr(event, "token"):
+            # The legacy on_press callback has no message_id parameter.
+            request = self.store.find_by_token(token_hash(event.token))
+            if request and request.message_id is not None and request.message_id != event.message_id:
+                return PressResult("This button belongs to a different message.", alert=True)
             result = self.on_press(
                 event.token,
                 event.index,

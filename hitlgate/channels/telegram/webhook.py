@@ -17,11 +17,12 @@ from typing import Any
 from ...config import Settings
 from ...core.audit import AuditLog
 from ...core.store import StoreProtocol
-from ...core.update import handle_update
+from ...core.update import DeliveryPending, handle_update
 from ..base import ChannelError
 from .parse import SECRET_HEADER, constant_time_equals
 
 log = logging.getLogger("hitlgate.telegram.webhook")
+MAX_BODY = 1_000_000
 
 
 def header_value(headers: Any, name: str) -> str | None:
@@ -84,6 +85,8 @@ class TelegramWebhook:
         if isinstance(payload, dict):
             update = payload
         else:
+            if len(payload) > MAX_BODY or (isinstance(payload, str) and len(payload.encode()) > MAX_BODY):
+                return 413, "body too large"
             try:
                 update = json.loads(payload)
             except (ValueError, TypeError):
@@ -99,6 +102,8 @@ class TelegramWebhook:
                 audit=self.audit,
                 channel=self.channel,
             )
+        except DeliveryPending:
+            return 503, "prompt delivery pending"
         except Exception:
             log.exception("update not committed, requesting retry")
             return 503, "retry update"

@@ -17,7 +17,7 @@ import json
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
-from .asgi import HEALTH_PATH, WEBHOOK_PATH, build_webhook
+from .asgi import HEALTH_PATH, MAX_BODY, build_webhook, webhook_paths
 
 _webhook = None
 
@@ -43,7 +43,7 @@ def handle(
         if clean is not None and clean != HEALTH_PATH.rstrip("/"):
             return 404, json.dumps({"error": "not found"})
         return 200, json.dumps({"ok": True})
-    if clean is not None and clean != WEBHOOK_PATH.rstrip("/"):
+    if clean is not None and clean not in webhook_paths(webhook):
         return 404, json.dumps({"error": "not found"})
     if method != "POST":
         return 405, json.dumps({"error": "method not allowed"})
@@ -66,21 +66,29 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True})
 
     def do_POST(self) -> None:
-        if self.path.rstrip("/") != WEBHOOK_PATH.rstrip("/"):
+        webhook = _service()
+        if self.path.rstrip("/") not in webhook_paths(webhook):
             self._send(404, {"error": "not found"})
             return
-        length = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(length) if length else b""
-        code, raw = handle(
-            "POST",
-            {k.lower(): v for k, v in self.headers.items()},
-            body,
-            path=self.path,
-        )
-        self.send_response(code)
-        self.send_header("content-type", "application/json")
-        self.end_headers()
-        self.wfile.write(raw.encode("utf-8"))
+        headers = {k.lower(): v for k, v in self.headers.items()}
+        status = webhook.check_secret(headers)
+        if status:
+            self._send(status, {"error": "missing secret token" if status == 401 else "forbidden"})
+            return
+        raw = headers.get("content-length", "")
+        if not raw.isascii() or not raw.isdecimal() or len(raw) > 20:
+            self._send(400, {"error": "invalid content length"})
+            return
+        length = int(raw)
+        if length > MAX_BODY:
+            self._send(413, {"error": "body too large"})
+            return
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self._send(400, {"error": "incomplete body"})
+            return
+        code, message = webhook.handle(body)
+        self._send(code, {"ok": code == 200, "message": message})
 
     def _send(self, code: int, payload: dict[str, Any]) -> None:
         raw = json.dumps(payload)

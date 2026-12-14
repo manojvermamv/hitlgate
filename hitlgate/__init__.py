@@ -1,11 +1,6 @@
-"""hitlgate — self-hosted human-in-the-loop gateway, Telegram first.
+"""Self-hosted human approvals for Python, CLI and CI jobs.
 
-Three doors, one core:
-    import hitlgate                      # Python
-    hitl ask "..." --timeout 30m         # CLI
-    (Phase 2) POST /v1/approvals         # REST
-
-Nothing above the channel layer knows Telegram exists.
+Single-bot settings and named profiles share the same approval engine.
 """
 
 from __future__ import annotations
@@ -26,6 +21,7 @@ from .core.update import UpdateResult
 from .decorators import ApprovalDenied, require_approval
 from .doctor import DoctorReport, doctor
 from .setup import setup
+from .registry import BotRegistry
 from .gateway import Gateway
 from .sdk.client import AsyncClient, Client
 from .stores import MemoryStore, SQLiteStore, open_store
@@ -37,6 +33,7 @@ __all__ = [
     "ApprovalDenied",
     "AsyncClient",
     "BotApi",
+    "BotRegistry",
     "Capabilities",
     "Channel",
     "ChannelError",

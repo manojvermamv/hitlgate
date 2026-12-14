@@ -197,3 +197,20 @@ def test_submit_is_idempotent(gateway) -> None:
     second = gateway.submit("Pay invoice", idempotency_key="inv-9", timeout=5)
     assert first.id == second.id
     assert len(gateway.transport.sent) == 1
+
+
+def test_async_aliases_start_the_listener(settings):
+    import asyncio
+    from unittest.mock import Mock
+    from hitlgate import AsyncClient, FakeTransport
+
+    async def check():
+        for method in ("request_approval", "ask_human"):
+            client = AsyncClient(settings, transport=FakeTransport())
+            client._client.start = Mock()
+            client._client.ask = Mock(return_value="decision")
+            assert await getattr(client, method)("Deploy?", timeout=.01) == "decision"
+            client._client.start.assert_called_once()
+            await client.stop()
+
+    asyncio.run(check())

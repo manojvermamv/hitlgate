@@ -43,6 +43,8 @@ def _parse_event(update: dict[str, Any], secret: str) -> PressEvent | TextEvent 
         if press is None:
             return None
         message = query.get("message") or {}
+        if type(message.get("message_id")) is not int or message["message_id"] <= 0:
+            return None
         actor_id, actor_name = sender(query)
         return PressEvent(
             token=press.token,

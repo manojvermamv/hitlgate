@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import math
 import os
 import re
@@ -17,7 +16,6 @@ import httpx
 from .channels.base import ChannelError
 from .channels.telegram import BotApi
 from .config import BOT_TOKEN_RE, ConfigError, Settings
-from .core.logs import TokenRedactingFilter
 
 
 @dataclass(frozen=True)
@@ -77,9 +75,7 @@ def _storage(path: Path, sqlite: bool) -> Check:
 
 def _telegram(settings: Settings, mode: str) -> list[Check]:
     checks = []
-    logger = logging.getLogger("httpx")
-    if not any(isinstance(f, TokenRedactingFilter) for f in logger.filters):
-        logger.addFilter(TokenRedactingFilter())
+    command = f"hitl --bot {settings.bot_name}" if settings.bot_name else "hitl"
     try:
         with BotApi(settings) as api:
             def query(method, payload=None):
@@ -89,10 +85,15 @@ def _telegram(settings: Settings, mode: str) -> list[Check]:
                 except (ChannelError, httpx.InvalidURL, ValueError):
                     return {}
 
-            if query("getMe").get("is_bot") is not True:
+            bot = query("getMe")
+            if settings.bot_name and bot and str(bot.get("id")) != settings.bot_token.partition(":")[0]:
+                return [Check("identity", False, "Telegram identity mismatch. Check the registered token.")]
+            if bot.get("is_bot") is not True:
                 return [Check("bot", False, "getMe failed. Check connectivity, HITL_API_BASE, "
                               "rate limits and the token from @BotFather.")]
             checks.append(Check("bot", True, "Telegram accepted the bot token."))
+            if settings.bot_name:
+                checks.append(Check("identity", True, f"Verified the Telegram identity for {settings.bot_name}."))
             chat_id = settings.default_chat
             if chat_id:
                 chat = query("getChat", {"chat_id": chat_id})
@@ -111,11 +112,11 @@ def _telegram(settings: Settings, mode: str) -> list[Check]:
                 checks.append(Check("updates", False, "Cannot read getWebhookInfo. Check Telegram access."))
             elif mode == "polling" and url:
                 checks.append(Check("updates", False, "Webhook active. Check bot ownership before "
-                                    "switching with hitl telegram mode polling."))
+                                    f"switching with {command} telegram mode polling."))
             elif mode == "webhook" and (not url.startswith("https://") or
                                         (settings.public_url and url != settings.public_url)):
                 checks.append(Check("updates", False, "Verify HITL_PUBLIC_URL and register the "
-                                    "intended endpoint with hitl telegram mode webhook."))
+                                    f"intended endpoint with {command} telegram mode webhook."))
             elif mode == "webhook" and info.get("allowed_updates") and not all(
                 event in info["allowed_updates"] for event in ("message", "callback_query")
             ):
@@ -127,11 +128,22 @@ def _telegram(settings: Settings, mode: str) -> list[Check]:
     return checks
 
 
-def doctor(settings: Settings | None = None, *, mode: str = "polling",
+def doctor(settings: Settings | None = None, *, mode: str | None = None,
            env: dict[str, str] | None = None) -> DoctorReport:
     """Check before starting a client. No sends, polling or webhook changes."""
+    if settings is None and env is None and "HITL_BOT" in os.environ:
+        try:
+            from .registry import BotRegistry
+            settings = BotRegistry.load().settings(os.environ["HITL_BOT"], local=mode == "local")
+        except ConfigError as exc:
+            return DoctorReport(mode or "profile", (Check("config", False, str(exc)),), 2)
+    mode = mode or (settings and settings.bot_mode) or "polling"
     if mode not in ("polling", "webhook", "local"):
         raise ValueError("Choose polling, webhook or local.")
+    if settings and settings.bot_mode and mode not in ("local", settings.bot_mode):
+        error = Check("mode", False, f"{settings.bot_name} uses {settings.bot_mode}. "
+                      f"Run hitl --bot {settings.bot_name} doctor to check its configured mode.")
+        return DoctorReport(mode, (error,), 2)
     checks = []
     if settings is None:
         values = dict(os.environ if env is None else env)

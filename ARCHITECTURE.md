@@ -1,7 +1,7 @@
 # Architecture
 
 The short version: **state is in a store, the channel is replaceable, updates
-funnel through one pure handler, and everything fails closed.**
+funnel through one shared handler, and everything fails closed.**
 
 ```
         caller (script, agent, CI job, CLI)
@@ -36,11 +36,14 @@ the store changes no state logic.
 | `hitlgate/channels/base.py` | `Channel` protocol, `Capabilities`, `InteractiveChannel` | `core` |
 | `hitlgate/channels/telegram` | Bot API client, parsing, keyboards, polling and webhook runners | `core`, `httpx` |
 | `hitlgate/stores` | `StoreProtocol` plus SQLite/Memory implementations and `open_store` | `core` |
+| `hitlgate/registry.py` | Resolve named bot settings, isolate paths by bot ID and lock local listeners | config, stdlib |
 | `hitlgate/gateway.py` | Orchestration: create, send, wait, resolve, expire, cancel | `core` |
 | `hitlgate/update.py` | Public `handle_update`; the only inbound entry point | `core` |
 | `hitlgate/serverless` | ASGI, Lambda, Vercel, Cloudflare adapters | channels, stores |
 | `hitlgate/sdk` | `Client` / `AsyncClient`: gateway + running poll and reaper threads | everything |
 | `hitlgate/cli.py` | `hitl` command: same core, no different code path | `sdk` |
+
+The [bot registry](docs/OPERATIONS.md#registry-and-storage) resolves a name to ordinary `Settings` before the gateway starts. The verified Telegram bot ID determines the state directory. Separate stores keep polling offsets, Telegram update IDs, message references, idempotency keys and audit chains independent. Both single-bot and named clients use the same decision engine.
 
 `hitlgate/transports` is a compatibility shim for the pre-channel names. The
 dependency arrow only ever points down.
@@ -110,8 +113,7 @@ app's back", which is the realistic failure.
 `updates` — the webhook/poll dedupe table: `(update_id primary key, at)`,
 pruned after seven days.
 
-`meta` — small key/value state: Telegram poll `offset`, and future backend
-bookkeeping.
+`meta` stores the next polling offset and the time of the last processed update.
 
 Two unique indexes do real work:
 
@@ -149,7 +151,8 @@ For a process that cannot block (a serverless function), `submit()` creates and
 delivers the request and returns it; `wait_for(id)` blocks later. The webhook
 decides in between. `get(id)` and `cancel(id)` always work without a waiter.
 
-For typed questions without buttons, the Telegram channel sends `reply_markup={"force_reply": true}`. Telegram accepts one markup object, so an inline keyboard takes precedence when options are present. Both polling and webhooks still match the reply to an open question by chat ID and original message ID, then check the sender and expiry. ForceReply only affects the input interface.
+For typed questions without buttons, the Telegram channel sends `reply_markup={"force_reply": true}`. Telegram accepts one markup object, so an inline keyboard takes precedence when options are present. Both polling and webhooks still match the reply to an open question by chat ID and original message ID, then check the sender and expiry.
+An authorized reply can arrive before the sender saves the prompt ID. For the first 30 seconds after question creation, or until earlier expiry, an unmatched reply in that chat can trigger `DeliveryPending`. This rolls back the update claim. Polling waits half a second and retries without advancing the offset. The webhook returns `503` so Telegram can retry. Only an exact match can record an answer.
 
 A shorter local wait returns open with `wait_timeout`. At request expiry the waiter wakes with no result, re-reads the row, and if it is
 still `open` writes `expired` (option defaults to `deny`) then rewrites the
@@ -165,39 +168,32 @@ A press is accepted only if **all** of these hold, in this order:
 
 1. `callback_data` parses as `hg1:<token>:<index>:<sig>` and the HMAC over
    `token:index` matches (`core/tokens.py`). This rejects flipped indexes,
-   swapped tokens and invented payloads before any DB lookup.
+   swapped tokens and invented payloads before request lookup.
 2. A request exists for `sha256(token)`.
 3. The request is still `open`; terminal states answer "Already resolved."
-4. `now < expires_at`; otherwise it is expired on the spot.
-5. `chat_id` equals the chat the prompt was sent to.
-6. If the request is assigned, `actor_id` matches the assignee.
-7. `actor_id` is in `HITL_ALLOWED_USERS`.
+4. The chat matches the destination. Once Telegram's message ID is stored, the callback must match it too.
+5. If the request is assigned, the sender matches the assignee.
+6. The sender is on the selected bot’s approver list.
+7. The request has time remaining. An authorized press after the deadline expires the request.
 8. For `confirm=True`, the first eligible press only records `(actor, option, time)`;
    the same person must press again inside `HITL_CONFIRM_WINDOW`.
 
-Anything else is refused with a toast and logged (`not_allowed`, `wrong_chat`,
-`wrong_actor`). The waiter is **not** woken, so the prompt stays live for the
-right person.
+Unauthorized taps leave the request unchanged. Telegram edits are restricted to the stored prompt location.
 
-Webhook-specific rules, all enforced in `channels/telegram/webhook.py`:
+The HTTP adapters, Telegram webhook handler and store enforce these rules together.
 
 - `X-Telegram-Bot-Api-Secret-Token` is compared with `hmac.compare_digest`
   **before** the body is parsed. Missing → 401, wrong → 403. An empty configured
   secret rejects everything.
 - `update_id` is claimed atomically (`INSERT OR IGNORE`), so Telegram's retries
   and two racing instances cannot both decide.
-- `answerCallbackQuery` is called for every callback, including ignored ones.
-- The endpoint returns quickly and returns 200 for handled/ignored/replayed
-  updates. Malformed JSON returns 400 and a failed transaction returns 503.
+- The runner attempts callback acknowledgments and edits after the transaction. Telegram delays can slow the HTTP response. A failed edit leaves the decision intact.
+- Handled, ignored and replayed updates return 200. Malformed JSON returns 400. Oversized bodies return 413. A failed transaction or pending prompt reference returns 503.
 
-Other properties:
+Other properties include the following.
 
-- **Tokens** are 12 random URL-safe chars, stored only as SHA-256, single use
-  by virtue of the conditional UPDATE. They appear in `callback_data`, which is
-  signed and capped at 64 bytes.
-- **Secrets** come from the environment only. `HITL_SECRET` defaults to a
-  SHA-256 of the bot token + a fixed prefix, so a missing secret is never a
-  crash. `HITL_WEBHOOK_SECRET` is derived from `HITL_SECRET` for the same reason.
+- **Request tokens** contain 12 random URL-safe characters. The store saves their SHA-256 hashes. Signed callback data is capped at 64 bytes.
+- **Credentials** come from single-bot settings or a named profile. A profile references an exported token variable or stores the token in the private registry. The token determines the default signing key, which determines the webhook secret. Rotation invalidates old buttons and requires webhook re-registration.
 - **Logs** pass through `TokenRedactingFilter` (borrowed from tg_gateway): bot
   tokens (`\d{8,10}:[A-Za-z0-9_-]{30,}`) and `sha256=<64 hex>` are replaced
   before a handler sees them. `redact_text()` applies the same rules to error
@@ -211,21 +207,15 @@ Other properties:
   approvable. This is openalgo's rule, reimplemented.
 - **URL buttons decide nothing.** An `Option` with `url` renders a link and has
   no callback; a forged press on it is refused.
-- **Outbound traffic** is limited to the Bot API base URL (`HITL_API_BASE`,
-  default `https://api.telegram.org`). Polling needs no inbound port; the
-  webhook is opt-in and `https://`-only.
-- **Chat binding**: a request defaults to `HITL_CHAT_ID`, falling back to the
-  lowest allow-listed user id. There is no "send anywhere" path.
+- **API destination.** Named profiles use `https://api.telegram.org`. For a single bot, supply a trusted custom endpoint through the process environment or explicit SDK settings. The built-in file loader ignores `HITL_API_BASE`.
+- **Chat binding.** The request stores its chosen destination. By default this is the configured chat or the lowest allowed user ID.
 
 ---
 
 ## 6. Concurrency
 
 - **Two waiters, one request.** Each process can register a local event. Waiters also read the shared row every 0.5 seconds so they can observe decisions made by other processes.
-- **One consumer per bot token.** Telegram permits a single `getUpdates`
-  consumer while polling. Two processes polling the same token get `409
-  Conflict`; run one gateway process (it can serve many callers) rather than two
-  daemons, or switch to webhook mode and let the HTTP endpoint own the consumer.
+- **One consumer per bot token.** A named polling client takes a local lock in the bot’s state directory, then checks for an existing webhook. The lock cannot coordinate other hosts or clients using a different directory. `serve --all` starts separate clients for polling profiles and skips webhooks. The receiver selects its profile at startup and checks the request path and secret against that profile.
 - **Double press / replay.** `decide` is a conditional UPDATE; `claim_update` is
   an atomic insert. Exactly one caller wins regardless of threads, processes, or
   Telegram retries.
@@ -233,7 +223,8 @@ Other properties:
   thread and `expire_due()` every second on another. Both are daemons and both
   swallow-and-log so a transient Telegram 5xx never kills the process.
 - **SQLite.** WAL, `busy_timeout=5000`, short-lived connections. Writes are
-  single statements or an explicit `BEGIN IMMEDIATE` transaction. For an inbound update, `processing_update` commits the claim, state transition and event together. Polling saves its next offset after commit. A crash between commit and the offset write can replay the update safely. Chat feedback is best effort.
+  single statements or an explicit `BEGIN IMMEDIATE` transaction. For an inbound update, `processing_update` commits the claim, state transition and event together. Polling saves its next offset and timestamp after commit. A crash before the offset write can replay the update safely.
+- **Idle bots.** Telegram can randomize update IDs after a week without updates. Polling omits the saved offset after six days or when its timestamp is missing. The extra day accounts for queued updates. Stored update IDs still prevent duplicate decisions.
 - **MemoryStore.** One `RLock`; its check-and-set is the in-process equivalent
   of the SQL conditional write. It is not shared between processes.
 
@@ -248,14 +239,14 @@ Other properties:
 | Invalid credentials or explicit send rejection | Raise `ChannelError` without retrying the rejection. An open prompt is cancelled and audited as `send_failed`. |
 | Read/write failure, HTTP 408 or 5xx, or missing confirmation during a send | Raise `DeliveryUncertain` without resending. Cancel any still-open prompt and audit `delivery_uncertain`. A concurrent terminal decision remains final. |
 | Edit fails after a decision | Log warning, keep the decision. Editing is cosmetic. |
-| Poller dies | Thread logs and restarts the loop with exponential backoff. |
-| Reaper dies | Thread logs and continues. |
+| Poller dies | Network failures retry with backoff. A terminated listener needs a process restart. |
+| Expiry sweep fails | The reaper logs the error and retries on its next cycle. |
 | Process restarts mid-wait | On restart, `expire_due` closes stragglers; a press still resolves via the DB. |
 | Two processes decide at once | `UPDATE ... WHERE status='open'` — one wins, the other gets "Already resolved." |
 | Telegram retries a webhook | `claim_update` says "seen"; `200` returned, no second decision. |
 | Webhook secret missing/wrong | `401`/`403` before parsing; nothing is recorded. |
 | Human never answers | `expired`, approval false, CLI exit 4. A shorter local wait also exits 4 but leaves the request open. |
-| Bad/forged callback | Refused before any DB access. |
+| Bad/forged callback | Invalid signatures are ignored before request lookup. |
 | Prompt too long | Deny only when available. Oversized typed questions and prompts without denial fail before sending. |
 
 The send policy covers `sendMessage`, `sendPhoto` and `sendDocument`, including multipart uploads. Other Bot API calls retain bounded transport retries. A message ID is needed to match typed replies or edit the prompt. If the response is lost, the original message can remain visible. See [operator recovery](docs/OPERATIONS.md#recover-from-uncertain-delivery).
@@ -286,5 +277,5 @@ The send policy covers `sendMessage`, `sendPhoto` and `sendDocument`, including 
 - No ORM, no migration framework (schema is created and columns are added
   idempotently).
 - No retries around the *decision* — only around delivery.
-- No multi-tenant router; one DB, one bot, one allow-list.
+- Profiles separate bot state within one trusted account. They do not isolate mutually untrusted tenants.
 - No MCP server yet (Phase 3, planned).

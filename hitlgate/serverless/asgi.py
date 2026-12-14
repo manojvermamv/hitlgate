@@ -15,13 +15,20 @@ import json
 from typing import Any
 
 from ..channels.telegram import TelegramChannel, TelegramWebhook
-from ..config import Settings
+from ..channels.telegram.webhook import MAX_BODY
+from ..config import ConfigError, Settings
+from ..core.audit import AuditLog
 from ..core.store import StoreProtocol
 from ..stores import open_store
 
 WEBHOOK_PATH = "/telegram/webhook"
 HEALTH_PATH = "/health"
-MAX_BODY = 1_000_000
+
+
+def webhook_paths(webhook: TelegramWebhook) -> tuple[str, ...]:
+    """Only accept the deployment's own profile alias and the legacy endpoint."""
+    name = webhook.settings.bot_name
+    return (WEBHOOK_PATH, f"/telegram/{name}") if name else (WEBHOOK_PATH,)
 
 
 def build_webhook(
@@ -30,9 +37,11 @@ def build_webhook(
     channel: Any = None,
 ) -> TelegramWebhook:
     settings = settings or Settings.from_env()
+    if settings.bot_name and settings.bot_mode != "webhook":
+        raise ConfigError("Select a webhook profile for this receiver.")
     settings.require_telegram()
     store = store or open_store(settings.db_path)
-    channel = channel or TelegramChannel(settings, store)
+    channel = channel or TelegramChannel(settings, store, audit=AuditLog(settings.audit_path))
     return TelegramWebhook(channel, store=store, settings=settings)
 
 
@@ -49,7 +58,7 @@ class App:
         if path == HEALTH_PATH and method == "GET":
             await _respond(send, 200, {"ok": True})
             return
-        if path != WEBHOOK_PATH:
+        if path.rstrip("/") not in webhook_paths(self.webhook):
             await _respond(send, 404, {"error": "not found"})
             return
         if method != "POST":
@@ -66,22 +75,25 @@ class App:
             return
 
         body = await _read_body(receive)
+        if body is None:
+            await _respond(send, 413, {"error": "body too large"})
+            return
         code, message = await asyncio.to_thread(self.webhook.handle, body)
         await _respond(send, code, {"ok": code == 200, "message": message})
 
 
-async def _read_body(receive: Any) -> bytes:
-    body = b""
+async def _read_body(receive: Any) -> bytes | None:
+    body = bytearray()
     while True:
         message = await receive()
         if message["type"] != "http.request":
-            break
-        body += message.get("body", b"")
+            return b""
+        chunk = message.get("body", b"")
+        if len(body) + len(chunk) > MAX_BODY:
+            return None
+        body.extend(chunk)
         if not message.get("more_body", False):
-            break
-        if len(body) > MAX_BODY:
-            break
-    return body[:MAX_BODY]
+            return bytes(body)
 
 
 async def _respond(send: Any, status: int, payload: dict[str, Any]) -> None:
@@ -108,16 +120,15 @@ def create_app(
 
 
 # Module-level ASGI callable: ``uvicorn hitlgate.serverless.asgi:app``
-# The app is built once and reused, so a worker keeps one store connection
-# instead of opening a new SQLite handle on every request.
+# Build once per worker. SQLite connections are short-lived.
 _app: App | None = None
 
 
-def app(scope: dict, receive: Any, send: Any) -> Any:  # pragma: no cover - wiring
+async def app(scope: dict, receive: Any, send: Any) -> None:
     global _app
     if _app is None:
         _app = create_app()
-    return _app(scope, receive, send)
+    await _app(scope, receive, send)
 
 
 __all__ = ["WEBHOOK_PATH", "App", "app", "build_webhook", "create_app"]

@@ -8,31 +8,39 @@ anyway, which is what protects the webhook path.
 from __future__ import annotations
 
 import logging
+import time
 
-from ...core.update import handle_update
+from ...core.update import DeliveryPending, handle_update
 from ..base import ChannelError
 
 log = logging.getLogger("hitlgate.telegram.polling")
 
 OFFSET_KEY = "telegram_offset"
+OFFSET_TIME_KEY = "telegram_offset_time"
+# Telegram may randomize IDs after a week. Allow for up to a day of queued updates.
+OFFSET_TTL = 6 * 86400
 
 
 def poll_forever(channel, stop) -> None:
     """Block until ``stop`` is set, feeding every update to ``channel``."""
+    name = getattr(channel.settings, "bot_name", "") or "default"
     raw_offset = channel.store.get_meta(OFFSET_KEY)
     offset = int(raw_offset) if raw_offset else None
+    last_update = float(channel.store.get_meta(OFFSET_TIME_KEY) or 0)
     backoff = 1.0
 
     while not stop.is_set():
         try:
+            if not last_update or time.time() - last_update >= OFFSET_TTL:
+                offset = None
             updates = channel.api.get_updates(offset, channel.settings.poll_timeout)
             backoff = 1.0
         except Exception as exc:  # noqa: BLE001 - a poller must not die
             if "409" in str(exc) or "conflict" in str(exc).lower():
-                log.warning("Telegram polling conflict. Use one listener per bot. "
-                            "For shared jobs use ask --submit and wait with the same database.")
+                log.warning("%s: Telegram polling conflict. Use one listener per bot. "
+                            "For shared jobs use ask --submit and wait with the same database.", name)
             else:
-                log.warning("telegram poll failed: %s", exc)
+                log.warning("%s: telegram poll failed: %s", name, exc)
             stop.wait(backoff)
             backoff = min(backoff * 2, 30.0)
             continue
@@ -47,9 +55,14 @@ def poll_forever(channel, stop) -> None:
                 if update_id is not None:
                     next_offset = int(update_id) + 1
                     channel.store.set_meta(OFFSET_KEY, str(next_offset))
+                    last_update = time.time()
+                    channel.store.set_meta(OFFSET_TIME_KEY, str(last_update))
                     offset = next_offset
+            except DeliveryPending:
+                stop.wait(0.5)
+                break
             except Exception:
-                log.exception("update not acknowledged, retrying from last saved offset")
+                log.exception("%s: update not acknowledged, retrying from last saved offset", name)
                 stop.wait(backoff)
                 break  # Never acknowledge a later update before this one.
             try:

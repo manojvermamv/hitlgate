@@ -150,3 +150,104 @@ def test_missing_chat_does_not_confirm_bound_request(gateway):
     req = gateway.submit("Run?")
     result = gateway.resolve(gateway.transport.last().token, 0, 111, "Ada", None)
     assert not result.changed and gateway.get(req.id).status == Status.OPEN
+
+
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("wrong", ["chat", "message", "actor", "missing"])
+def test_unbound_press_cannot_decide_or_edit(settings, expired, wrong):
+    store = Store(settings.db_path)
+    api = RecordingApi()
+    channel = TelegramChannel(settings, store, api=api)
+    req, token = make_store_request(store, expires_at=1 if expired else None)
+    update = callback_update(settings.secret, token, 0, user=999 if wrong == "actor" else 111)
+    msg = update["callback_query"]["message"]
+    if wrong == "chat":
+        msg["chat"]["id"] = 222
+    elif wrong == "message":
+        msg["message_id"] = 777
+    elif wrong == "missing":
+        del msg["message_id"]
+    assert TelegramWebhook(channel).handle(update)[0] == 200
+    channel.handle_raw(update)
+    assert store.get(req.id).status == Status.OPEN
+    assert not api.edits
+
+
+def test_fast_reply_retried_only_until_delivery_finishes(settings):
+    from test_update_handler import reply_update
+
+    store = Store(settings.db_path)
+    hook = TelegramWebhook(TelegramChannel(settings, store, api=RecordingApi()))
+    req, _ = make_store_request(store, options=(), input_type="text", message_id=None)
+    raw = reply_update("OK")
+    assert hook.handle(raw)[0] == 503
+    assert hook.handle(reply_update("no", update_id=12, user=999))[0] == 200
+    Store(settings.db_path).set_message_ref(req.id, 111, 55)
+    assert hook.handle(raw)[0] == 200
+    assert store.get(req.id).decision.value == "OK"
+
+
+def test_delivery_retry_has_deadline(settings):
+    from test_update_handler import reply_update
+    from hitlgate import handle_update
+    store = Store(settings.db_path)
+    req, _ = make_store_request(store, options=(), input_type="text", message_id=None)
+    result = handle_update(reply_update("OK"), store=store, settings=settings,
+                           clock=lambda: req.created_at + 45)
+    assert not result.decided
+
+
+def test_polling_forgets_idle_offset_across_restart_and_while_running(settings):
+    store = Store(settings.db_path)
+    api = RecordingApi()
+    channel = TelegramChannel(settings, store, api=api)
+    now = [1_700_000_000]
+    seen = []
+
+    def receive(offset, timeout):
+        seen.append(offset)
+        if len(seen) in (2, 4):
+            now[0] += 8 * 86400
+        return [{"update_id": {1: 900, 3: 20}[len(seen)]}] if len(seen) in (1, 3) else []
+
+    api.get_updates = receive
+    store.set_meta(OFFSET_KEY, "9999")  # old installation, timestamp unknown
+    with patch("hitlgate.channels.telegram.polling.time", create=True) as clock:
+        clock.time.side_effect = lambda: now[0]
+        for count in (2, 3):
+            stop = Mock()
+            stop.is_set.side_effect = [False] * count + [True]
+            poll_forever(channel, stop)
+    assert seen == [None, 901, None, 21, None]
+
+
+def test_poll_retries_fast_answer_before_acknowledging_batch(settings):
+    from test_update_handler import reply_update
+    store = Store(settings.db_path)
+    api = RecordingApi()
+    req, _ = make_store_request(store, options=(), input_type="text", message_id=None)
+    batch = [reply_update("OK"), {"update_id": 12}]
+    api.get_updates = Mock(return_value=batch)
+    stop = Mock()
+    stop.is_set.side_effect = [False, False, True]
+
+    def finish_delivery(_delay):
+        assert store.get_meta(OFFSET_KEY) is None
+        Store(settings.db_path).set_message_ref(req.id, 111, 55)
+
+    stop.wait.side_effect = finish_delivery
+    poll_forever(TelegramChannel(settings, store, api=api), stop)
+    assert store.get(req.id).decision.value == "OK"
+    assert store.get_meta(OFFSET_KEY) == "13"
+
+
+def test_channel_never_edits_an_unrelated_message(settings):
+    from hitlgate import handle_update
+    store = Store(settings.db_path)
+    api = RecordingApi()
+    channel = TelegramChannel(settings, store, api=api)
+    req, token = make_store_request(store)
+    result = handle_update(callback_update(settings.secret, token, 0), store=store, settings=settings)
+    assert store.get(req.id).decision.approved
+    channel.apply(result.press, callback_id="cb", chat_id=111, message_id=999)
+    assert not api.edits

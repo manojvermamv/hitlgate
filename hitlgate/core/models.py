@@ -74,7 +74,7 @@ class Decision:
 
     @property
     def approved(self) -> bool:
-        return self.status is Status.RESOLVED and self.option not in (None, "deny")
+        return self.status is Status.RESOLVED and self.option == "approve"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -130,6 +130,7 @@ class Request:
     input_value: str | None = None
     confirm_at: float | None = None
     confirm_by: int | None = None
+    confirm_option: str | None = None
     details_url: str | None = None
 
     @property

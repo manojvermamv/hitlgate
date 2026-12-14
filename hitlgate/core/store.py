@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS requests (
     input_value TEXT,
     confirm_at REAL,
     confirm_by INTEGER,
+    confirm_option TEXT,
     details_url TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_requests_token
@@ -88,6 +89,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "input_value": "TEXT",
     "confirm_at": "REAL",
     "confirm_by": "INTEGER",
+    "confirm_option": "TEXT",
     "details_url": "TEXT",
 }
 
@@ -100,8 +102,9 @@ class DuplicateRequest(Exception):
         self.existing = existing
 
 
-def fingerprint_of(prompt: str, options: tuple[Option, ...], context: dict[str, Any]) -> str:
+def fingerprint_of(prompt: str, options: tuple[Option, ...], context: dict[str, Any], **scope: Any) -> str:
     payload = {
+        "scope": scope,
         "prompt": prompt,
         "options": [
             {
@@ -111,6 +114,7 @@ def fingerprint_of(prompt: str, options: tuple[Option, ...], context: dict[str, 
                 "alert": o.alert,
                 "confirm": o.confirm,
                 "url": o.url,
+                "value": o.value,
             }
             for o in options
         ],
@@ -171,7 +175,7 @@ class StoreProtocol(Protocol):
     def set_message_ref(self, request_id: str, chat_id: int, message_id: int) -> None: ...
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float
+        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
     ) -> bool: ...
 
     def decide(
@@ -355,7 +359,7 @@ class Store:
     # -- transitions --------------------------------------------------------
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float
+        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
     ) -> bool:
         """Atomically claim the first of two presses.
 
@@ -366,10 +370,10 @@ class Store:
         cutoff = at - max(0.0, window)
         with self._connection() as conn:
             cur = conn.execute(
-                "UPDATE requests SET confirm_at = ?, confirm_by = ?"
+                "UPDATE requests SET confirm_at = ?, confirm_by = ?, confirm_option = ?"
                 " WHERE id = ? AND status = 'open'"
-                " AND (confirm_at IS NULL OR confirm_at < ? OR confirm_by IS NOT ?)",
-                (at, actor_id, request_id, cutoff, actor_id),
+                " AND (confirm_at IS NULL OR confirm_at < ? OR confirm_by IS NOT ? OR confirm_option IS NOT ?)",
+                (at, actor_id, option_id, request_id, cutoff, actor_id, option_id),
             )
         return cur.rowcount == 1
 
@@ -402,7 +406,7 @@ class Store:
         )
         sql = (
             "UPDATE requests SET status = 'resolved', version = version + 1,"
-            " decided_at = ?, decision = ?, confirm_at = NULL, confirm_by = NULL"
+            " decided_at = ?, decision = ?, confirm_at = NULL, confirm_by = NULL, confirm_option = NULL"
             " WHERE id = ? AND status = 'open'"
         )
         args: list[Any] = [at, json.dumps(decision.to_dict(), default=str), request_id]
@@ -450,7 +454,7 @@ class Store:
         sql = (
             "UPDATE requests SET status = 'resolved', version = version + 1,"
             " decided_at = ?, decision = ?, input_value = ?,"
-            " confirm_at = NULL, confirm_by = NULL"
+            " confirm_at = NULL, confirm_by = NULL, confirm_option = NULL"
             " WHERE id = ? AND status = 'open'"
         )
         args: list[Any] = [at, json.dumps(decision.to_dict(), default=str), text, request_id]
@@ -489,7 +493,7 @@ class Store:
         with self._connection() as conn:
             cur = conn.execute(
                 "UPDATE requests SET status = ?, version = version + 1, decided_at = ?,"
-                " decision = ?, confirm_at = NULL, confirm_by = NULL"
+                " decision = ?, confirm_at = NULL, confirm_by = NULL, confirm_option = NULL"
                 " WHERE id = ? AND status = 'open'",
                 (target.value, at, json.dumps(payload, default=str), request_id),
             )
@@ -629,5 +633,6 @@ def _row_to_request(row: sqlite3.Row) -> Request:
         input_value=row["input_value"],
         confirm_at=row["confirm_at"],
         confirm_by=row["confirm_by"],
+        confirm_option=row["confirm_option"],
         details_url=row["details_url"],
     )

@@ -95,7 +95,7 @@ class MemoryStore:
 
     # -- transitions --------------------------------------------------------
 
-    def begin_confirm(self, request_id: str, actor_id: int, at: float, window: float) -> bool:
+    def begin_confirm(self, request_id: str, actor_id: int, at: float, window: float, option_id: str) -> bool:
         cutoff = at - max(0.0, window)
         with self._lock:
             request = self._requests.get(request_id)
@@ -105,11 +105,13 @@ class MemoryStore:
                 request.confirm_at is not None
                 and request.confirm_at >= cutoff
                 and request.confirm_by == actor_id
+                and request.confirm_option == option_id
             )
             if fresh:
                 return False
             request.confirm_at = at
             request.confirm_by = actor_id
+            request.confirm_option = option_id
             return True
 
     def decide(
@@ -136,6 +138,7 @@ class MemoryStore:
             request.decided_at = at
             request.confirm_at = None
             request.confirm_by = None
+            request.confirm_option = None
             request.decision = Decision(
                 status=Status.RESOLVED,
                 option=option.id,
@@ -178,6 +181,7 @@ class MemoryStore:
             request.input_value = text
             request.confirm_at = None
             request.confirm_by = None
+            request.confirm_option = None
             request.decision = Decision(
                 status=Status.RESOLVED,
                 option=None,
@@ -213,6 +217,7 @@ class MemoryStore:
             request.decided_at = at
             request.confirm_at = None
             request.confirm_by = None
+            request.confirm_option = None
             request.decision = decision or Decision(
                 status=target, at=at, request_id=request_id, reason=reason or None
             )

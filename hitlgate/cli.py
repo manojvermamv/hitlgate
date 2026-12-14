@@ -1,8 +1,8 @@
 """The ``hitl`` command line.
 
 Exit codes (stable, for scripts):
-    0  first option chosen (approve by default)
-    3  any other option chosen (deny by default)
+    0  explicit approval or typed answer
+    3  any other option chosen
     4  expired / timed out
     5  cancelled
     2  usage or configuration error
@@ -168,7 +168,7 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
                 input_type=args.input,
                 details_url=args.details_url,
             )
-    return _report(decision, args, options[0].id)
+    return _report(decision, args)
 
 
 def _telegram(args: argparse.Namespace, settings: Settings) -> int:
@@ -221,7 +221,7 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
         client.stop()
 
 
-def _report(decision, args: argparse.Namespace, first_option: str) -> int:
+def _report(decision, args: argparse.Namespace) -> int:
     payload = decision.to_dict()
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -241,7 +241,7 @@ def _report(decision, args: argparse.Namespace, first_option: str) -> int:
         return EXIT_CANCELLED
     if decision.status is Status.RESOLVED and decision.option is None:
         return EXIT_OK  # a typed answer
-    if decision.status is Status.RESOLVED and decision.option == first_option:
+    if decision.status is Status.RESOLVED and decision.approved:
         return EXIT_OK
     return EXIT_DENIED
 
@@ -268,7 +268,7 @@ def _wait_cmd(args: argparse.Namespace, db: Path, audit: Path) -> int:
     gateway = Gateway(local, Store(db))
     timeout = parse_duration(args.timeout) if args.timeout else None
     decision = gateway.wait_for(args.request_id, timeout)
-    return _report(decision, args, "approve")
+    return _report(decision, args)
 
 
 def _cancel(args: argparse.Namespace, db: Path, audit: Path) -> int:
@@ -318,7 +318,7 @@ def _parser() -> argparse.ArgumentParser:
     ask = sub.add_parser("ask", help="ask and wait for a decision")
     ask.add_argument("prompt")
     ask.add_argument("--option", action="append", metavar="id=Label",
-                     help="repeatable; first option is the approve path")
+                     help="repeatable; only id=approve authorizes")
     ask.add_argument("--timeout", help="30m, 90s, 2h, or seconds")
     ask.add_argument("--context", help="path to a JSON or text block shown with the prompt")
     ask.add_argument("--source", default="cli")

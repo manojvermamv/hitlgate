@@ -40,8 +40,10 @@ def build_keyboard(
 
     if not can_approve:
         deny_index = next(
-            (i for i, o in enumerate(options) if o.id == "deny"), len(options) - 1
+            (i for i, o in enumerate(options) if o.id == "deny" and not o.is_link), None
         )
+        if deny_index is None:
+            return []
         options = [options[deny_index]]
         indices = [deny_index]
     else:

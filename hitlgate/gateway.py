@@ -222,10 +222,25 @@ class Gateway:
         kind_enum = kind if isinstance(kind, Kind) else Kind(kind)
         context_dict = dict(context or {})
 
-        if idempotency_key:
+        target = chat_id if chat_id is not None else self.settings.default_chat
+        fingerprint = fingerprint_of(
+            prompt.strip(), opts, context_dict, kind=kind_enum.value, chat_id=target,
+            actor_id=actor_id, input_type=input_type, details_url=details_url,
+        )
+
+        def join_existing(existing: Request) -> tuple[Request, None, float]:
+            if (not idempotency_key or existing.source != source
+                    or existing.idempotency_key != idempotency_key
+                    or existing.fingerprint != fingerprint):
+                raise ValueError("idempotency conflict: use a new key for a changed request")
+            return existing, None, timeout
+
+        if idempotency_key is not None:
+            if not idempotency_key.strip():
+                raise ValueError("idempotency key must not be empty")
             existing = self.store.find_by_idempotency(source, idempotency_key)
             if existing is not None:
-                return existing, None, timeout
+                return join_existing(existing)
 
         created = self.clock()
         request = Request(
@@ -235,17 +250,24 @@ class Gateway:
             options=opts,
             context=context_dict,
             source=source,
-            chat_id=chat_id if chat_id is not None else self.settings.default_chat,
+            chat_id=target,
             actor_id=actor_id,
             status=Status.OPEN,
             version=1,
-            fingerprint=fingerprint_of(prompt.strip(), opts, context_dict),
+            fingerprint=fingerprint,
             idempotency_key=idempotency_key,
             created_at=created,
             expires_at=created + timeout,
             input_type=input_type,
             details_url=details_url,
         )
+        text = render(request)
+        can_approve = fits(text, _safe_limit(self.transport))
+        if not can_approve:
+            if request.expects_text or not any(o.id == "deny" and not o.is_link for o in opts):
+                raise ValueError("request too long to display safely")
+            request.options = (DENY,)
+            text = render_deny_only(request, text)
         token = new_token()
 
         waiter = self._register(request.id) if wait else None
@@ -255,20 +277,15 @@ class Gateway:
             # Lost a race on the idempotency key: join the winner.
             if waiter is not None:
                 self._unregister(request.id)
-            return dup.existing, None, timeout
+            return join_existing(dup.existing)
 
-        text = render(request)
-        can_approve = fits(text, _safe_limit(self.transport))
-        if not can_approve:
-            # The whole action must be visible to be approvable; otherwise Deny only.
-            text = render_deny_only(request, text)
         self.audit.write(
             request.id,
             "created",
             source=source,
             fingerprint=request.fingerprint,
             prompt=request.prompt,
-            options=[o.id for o in opts],
+            options=[o.id for o in request.options],
             expires_at=request.expires_at,
             can_approve=can_approve,
             input_type=input_type,

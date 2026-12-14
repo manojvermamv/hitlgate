@@ -16,7 +16,6 @@ from .sanitize import sanitize_value
 
 TELEGRAM_LIMIT = 4096
 SAFE_LIMIT = 3800  # room for the button labels and Telegram's own padding
-CONTEXT_BUDGET = 1400
 ANSWER_SHOWN = 800
 
 
@@ -29,8 +28,6 @@ def render(request: Request) -> str:
     parts.append(sanitize_value(request.prompt).strip())
     if request.context:
         block = json.dumps(sanitize_value(request.context), indent=2, ensure_ascii=False, default=str)
-        if len(block) > CONTEXT_BUDGET:
-            block = block[:CONTEXT_BUDGET].rstrip() + "\n  ... (more in the log)"
         parts.append("")
         parts.append(block)
     if request.details_url:
@@ -50,12 +47,11 @@ def fits(text: str, limit: int = SAFE_LIMIT) -> bool:
 
 
 def render_deny_only(request: Request, text: str | None = None) -> str:
-    """For an action too long to show: offer Deny, say why, link details if given."""
+    """For an action too long to show: offer Deny, and say why."""
     body = text if text is not None else render(request)
-    tail = f"\n\nDetails: {request.details_url}" if request.details_url else ""
     return (
         f"This action is too long to show in full ({len(body)} chars), so it cannot be "
-        f"approved here. Deny it, or approve it where it was started.{tail}\n\n"
+        f"approved here. Only denial is available.\n\n"
         f"#{request.id}  {sanitize_value(request.prompt)[:200]}"
     )
 

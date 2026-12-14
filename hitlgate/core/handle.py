@@ -137,7 +137,7 @@ def handle_press(
         return _result(request, "This button opens a link.", alert=True)
 
     if option.confirm and store.begin_confirm(
-        request.id, event.actor_id, now, settings.confirm_window
+        request.id, event.actor_id, now, settings.confirm_window, option.id
     ):
         if audit:
             audit.write(request.id, "confirm_requested", actor_id=event.actor_id, option=option.id)

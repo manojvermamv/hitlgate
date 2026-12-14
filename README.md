@@ -193,6 +193,8 @@ with Client() as hitl:
     print(d.value)   # trimmed reply, up to 2000 characters
 ```
 
+Telegram opens the reply box automatically for text, number and rating questions without buttons using [ForceReply](https://core.telegram.org/bots/api#forcereply). If you dismiss it, choose **Reply** on the original question. Standalone messages are ignored. Questions with buttons keep their keyboard and require a manual **Reply** for typed answers.
+
 ### Build your own controls
 
 ```python

@@ -78,6 +78,7 @@ def test_question_submission_uses_local_config_without_default_buttons(
     req = Store(settings.db_path).get(capsys.readouterr().out.strip())
     assert req.status == Status.OPEN and req.options == ()
     assert "1 to 5" in api.messages[0]["text"]
+    assert api.messages[0]["force_reply"] is True
 
 
 def test_cli_wait_diagnostics_do_not_pollute_json(settings, capsys):

@@ -149,6 +149,8 @@ For a process that cannot block (a serverless function), `submit()` creates and
 delivers the request and returns it; `wait_for(id)` blocks later. The webhook
 decides in between. `get(id)` and `cancel(id)` always work without a waiter.
 
+For typed questions without buttons, the Telegram channel sends `reply_markup={"force_reply": true}`. Telegram accepts one markup object, so an inline keyboard takes precedence when options are present. Both polling and webhooks still match the reply to an open question by chat ID and original message ID, then check the sender and expiry. ForceReply only affects the input interface.
+
 A shorter local wait returns open with `wait_timeout`. At request expiry the waiter wakes with no result, re-reads the row, and if it is
 still `open` writes `expired` (option defaults to `deny`) then rewrites the
 message to "Expired with no answer. Denied by timeout."

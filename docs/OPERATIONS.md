@@ -32,6 +32,7 @@ Use a process supervisor to restart the listener after a reboot. While it is run
 
 ## What happened?
 
+- **Typed answer still pending** — Check that Telegram shows the original question above the input box. If the ForceReply prompt disappeared or the question has buttons, select **Reply** on the question and send the answer again. A standalone message cannot resolve a request. In groups the prompt can appear for other members too, but only an authorized sender can answer.
 - **No prompt** — Check the CLI error, bot identity and destination. A send error exits 1. A cancellation can leave an old message on the phone. Check the stored status before retrying.
 - **No answer yet** — Use `hitl pending` and `hitl get "$id"`. Check the listener logs for polling conflicts, then check that both processes use the same absolute database path.
 - **Wait ended** — Exit 4 means the local wait ended or the request expired. An open request can still receive a decision. Wait on the same ID or explicitly cancel it with `hitl cancel "$id"`. A local cancellation cannot edit a remote message by itself.

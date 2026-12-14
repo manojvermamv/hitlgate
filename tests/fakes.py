@@ -13,9 +13,11 @@ class RecordingApi:
         self.media: list[dict] = []
         self._next = 500
 
-    def send_message(self, chat_id, text, *, keyboard=None):
+    def send_message(self, chat_id, text, *, keyboard=None, force_reply=False):
         self._next += 1
-        self.messages.append({"chat_id": chat_id, "text": text, "keyboard": keyboard})
+        self.messages.append({
+            "chat_id": chat_id, "text": text, "keyboard": keyboard, "force_reply": force_reply,
+        })
         return self._next
 
     def send_photo(self, chat_id, photo, *, caption="", keyboard=None):

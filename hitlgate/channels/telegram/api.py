@@ -94,6 +94,7 @@ class BotApi:
         text: str,
         *,
         keyboard: list[list[dict[str, Any]]] | None = None,
+        force_reply: bool = False,
     ) -> int | None:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
@@ -102,6 +103,8 @@ class BotApi:
         }
         if keyboard:
             payload["reply_markup"] = {"inline_keyboard": keyboard}
+        elif force_reply:
+            payload["reply_markup"] = {"force_reply": True}
         result = self.call("sendMessage", payload)
         return result["message_id"]
 

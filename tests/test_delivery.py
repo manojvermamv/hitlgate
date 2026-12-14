@@ -148,3 +148,29 @@ def test_lost_response_and_button_press_order(settings, sleep, answered_early):
     request = gateway.get(caught.value.request_id)
     assert request.decision.approved is answered_early
     assert request.status == (Status.RESOLVED if answered_early else Status.CANCELLED)
+
+
+@pytest.mark.parametrize("kind", ["text", "number", "rating"])
+def test_telegram_opens_reply_for_typed_questions(settings, kind):
+    client = Mock()
+    client.post.return_value = sent()
+    gateway = Gateway(settings)
+    gateway.transport = TelegramChannel(settings, gateway.store, api=BotApi(settings, client))
+    req = gateway.submit("Answer?", input_type=kind)
+    payload = client.post.call_args.kwargs["json"]
+    assert payload["reply_markup"] == {"force_reply": True}
+    assert gateway.get(req.id).message_id == 42
+
+
+def test_force_reply_preserves_inline_buttons_and_plain_messages(settings):
+    client = Mock()
+    client.post.return_value = sent()
+    gateway = Gateway(settings)
+    gateway.transport = TelegramChannel(settings, gateway.store, api=BotApi(settings, client))
+    gateway.submit("Approve?")
+    gateway.submit("Reply or skip", ["skip"], input_type="text")
+    gateway.send_message("Notice")
+    approval, mixed, plain = [call.kwargs["json"] for call in client.post.call_args_list]
+    for payload in (approval, mixed):
+        assert set(payload["reply_markup"]) == {"inline_keyboard"}
+    assert "reply_markup" not in plain

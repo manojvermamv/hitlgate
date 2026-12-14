@@ -68,7 +68,10 @@ class TelegramChannel:
         keyboard = build_keyboard(
             request, self.settings.secret, token, can_approve, self.capabilities
         )
-        message_id = self.api.send_message(int(chat_id), text, keyboard=keyboard)
+        if request.expects_text and not keyboard:
+            message_id = self.api.send_message(int(chat_id), text, force_reply=True)
+        else:
+            message_id = self.api.send_message(int(chat_id), text, keyboard=keyboard)
         if message_id:
             self.store.set_message_ref(request.id, int(chat_id), message_id)
 

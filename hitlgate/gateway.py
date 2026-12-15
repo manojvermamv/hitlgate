@@ -215,7 +215,7 @@ class Gateway:
             raise ValueError(f"input_type must be one of {sorted(TEXT_INPUTS)} or None")
 
         # A typed question has no buttons unless the caller asked for some.
-        if input_type is not None and options is None:
+        if input_type is not None and not options:
             opts: tuple[Option, ...] = ()
         else:
             opts = normalise_options(options)
@@ -270,9 +270,10 @@ class Gateway:
         text = render(request)
         can_approve = fits(text, _safe_limit(self.transport))
         if not can_approve:
-            if request.expects_text or not any(o.id == "deny" and not o.is_link for o in opts):
+            deny = next((o for o in opts if o.id == "deny" and not o.is_link), None)
+            if request.expects_text or deny is None:
                 raise ValueError("request too long to display safely")
-            request.options = (DENY,)
+            request.options = (deny,)
             text = render_deny_only(request, text)
         token = new_token()
 
@@ -567,7 +568,6 @@ class Gateway:
         if request.status is Status.OPEN:
             expired = Decision(
                 status=Status.EXPIRED,
-                option=request.default_option,
                 at=self.clock(),
                 reason="timeout",
                 request_id=request_id,

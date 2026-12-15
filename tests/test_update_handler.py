@@ -237,3 +237,26 @@ def test_unlinked_or_mismatched_text_leaves_question_open(settings, store, reply
     assert store.get(request.id).status is Status.OPEN
     assert handle_update(reply_update("OK", update_id=12), store=store, settings=settings).decided
     assert store.get(request.id).decision.value == "OK"
+
+
+def test_legacy_replay_cannot_confirm_twice(settings, store):
+    channel = TelegramChannel(settings, store, api=RecordingApi())
+    req, token = make_store_request(store, options=(Option("approve", "Approve", confirm=True),))
+    update = callback_update(settings.secret, token, 0)
+    assert not channel.handle_raw(update).changed
+    assert not channel.handle_raw(update).changed
+    assert store.get(req.id).status is Status.OPEN
+    assert channel.handle_raw(callback_update(settings.secret, token, 0, update_id=11)).changed
+    assert store.get(req.id).decision.approved
+
+
+@pytest.mark.parametrize("invalid", [None, True, -1, "10", 1.5, []])
+def test_invalid_update_id_cannot_decide(settings, store, invalid):
+    channel = TelegramChannel(settings, store, api=RecordingApi())
+    req, token = make_store_request(store)
+    update = callback_update(settings.secret, token, 0, update_id=invalid)
+    if invalid is None:
+        del update["update_id"]
+    assert TelegramWebhook(channel).handle(update)[0] == 400
+    assert channel.handle_raw(update) is None
+    assert store.get(req.id).status is Status.OPEN

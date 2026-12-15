@@ -12,6 +12,7 @@ import time
 
 from ...core.update import DeliveryPending, handle_update
 from ..base import ChannelError
+from .parse import telegram_update_id
 
 log = logging.getLogger("hitlgate.telegram.polling")
 
@@ -46,18 +47,20 @@ def poll_forever(channel, stop) -> None:
             continue
 
         for update in updates:
-            update_id = update.get("update_id")
+            update_id = telegram_update_id(update)
+            if update_id is None:
+                log.warning("%s: skipping invalid Telegram update ID", name)
+                continue
             try:
                 result = handle_update(
                     update, store=channel.store, settings=channel.settings,
                     audit=channel.audit, channel=channel,
                 )
-                if update_id is not None:
-                    next_offset = int(update_id) + 1
-                    channel.store.set_meta(OFFSET_KEY, str(next_offset))
-                    last_update = time.time()
-                    channel.store.set_meta(OFFSET_TIME_KEY, str(last_update))
-                    offset = next_offset
+                next_offset = update_id + 1
+                channel.store.set_meta(OFFSET_KEY, str(next_offset))
+                last_update = time.time()
+                channel.store.set_meta(OFFSET_TIME_KEY, str(last_update))
+                offset = next_offset
             except DeliveryPending:
                 stop.wait(0.5)
                 break

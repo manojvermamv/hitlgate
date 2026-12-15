@@ -173,7 +173,7 @@ with Client() as hitl:
     print(d.value)   # trimmed reply, up to 2000 characters
 ```
 
-Telegram opens the reply box automatically for text, number and rating questions without buttons using [ForceReply](https://core.telegram.org/bots/api#forcereply). If you dismiss it, choose **Reply** on the original question. Standalone messages are ignored. Questions with buttons keep their keyboard and require a manual **Reply** for typed answers.
+Telegram opens the reply box automatically for text, number and rating questions without buttons (including `options=[]`) using [ForceReply](https://core.telegram.org/bots/api#forcereply). If you dismiss it, choose **Reply** on the original question. Standalone messages are ignored. Questions with buttons keep their keyboard and require a manual **Reply** for typed answers.
 
 ### Build your own controls
 
@@ -292,7 +292,7 @@ Python callers can catch `DeliveryUncertain`, a subclass of `ChannelError`. For 
 |---|---|
 | `request_id` | The request this answers; use it with `record_outcome` or `get` |
 | `status` | `resolved`, `expired`, `cancelled` or `open` after a local wait ends |
-| `option` / `label` | Which button, and its text |
+| `option` / `label` | Selected button and its text. Both are `None` on expiry. |
 | `actor_id` / `actor_name` | Who pressed it, from Telegram |
 | `at` | Epoch seconds |
 | `reason` | `timeout`, `cancelled`, … |
@@ -302,7 +302,7 @@ Python callers can catch `DeliveryUncertain`, a subclass of `ChannelError`. For 
 A button is an `Option`:
 
 - **`popup`** is shown after the press. **`alert=True`** shows a modal instead of a toast.
-- **`confirm=True`** makes the same person press the same button twice within `HITL_CONFIRM_WINDOW` seconds (default 120). The first press only says “press again”; the request remains open.
+- **`confirm=True`** makes the same person press the same button twice within `HITL_CONFIRM_WINDOW` seconds (default 120). Replaying the first Telegram update cannot confirm the action.
 - **`url`** renders a link button. It never produces a callback, so it cannot decide anything.
 - **`value`** travels back in `Decision.value`; use it for structured choices.
 - **`details_url`** adds an optional link to the prompt.
@@ -376,7 +376,7 @@ Other properties:
 
 - **One-time tokens.** 12 random URL-safe characters, stored only as SHA-256, consumed by a conditional update.
 - **Signed buttons.** Each decision button carries a signed callback payload of at most 64 bytes.
-- **No truncated approvals.** If the action does not fit the channel's text budget, only **Deny** is stored and offered. Oversized questions and prompts without a denial option fail before delivery.
+- **No truncated approvals.** If the action does not fit the channel's text budget, only the original `deny` button remains, including its confirmation settings. Oversized questions and prompts without a denial option fail before delivery.
 - **Masked logs.** Bot tokens and `sha256=<64 hex>` are redacted before a handler sees them; credential-shaped strings are masked in the audit log.
 - **Outbound traffic** is limited to the Bot API base URL (`HITL_API_BASE`, default `https://api.telegram.org`).
 - **Chat binding.** A reply must match the request’s destination. The default is the configured chat or the lowest allowed user ID.

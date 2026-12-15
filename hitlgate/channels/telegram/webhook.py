@@ -2,8 +2,8 @@
 
 Telegram signs every request with ``X-Telegram-Bot-Api-Secret-Token``. That
 header is checked in constant time *before* the body is parsed. Missing header
-is 401, a wrong value is 403, malformed JSON is 400, and persistence failures return
-503. Committed updates return 200 even if feedback fails, so Telegram never retries a
+is 401, a wrong value is 403, and invalid JSON or update IDs return 400.
+Persistence failures return 503. Committed updates return 200 even if feedback fails, so Telegram never retries a
 message we have already seen.
 """
 
@@ -19,7 +19,7 @@ from ...core.audit import AuditLog
 from ...core.store import StoreProtocol
 from ...core.update import DeliveryPending, handle_update
 from ..base import ChannelError
-from .parse import SECRET_HEADER, constant_time_equals
+from .parse import SECRET_HEADER, constant_time_equals, telegram_update_id
 
 log = logging.getLogger("hitlgate.telegram.webhook")
 MAX_BODY = 1_000_000
@@ -91,7 +91,7 @@ class TelegramWebhook:
                 update = json.loads(payload)
             except (ValueError, TypeError):
                 return 400, "bad json"
-        if not isinstance(update, dict):
+        if telegram_update_id(update) is None:
             return 400, "bad update"
 
         try:

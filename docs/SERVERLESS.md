@@ -92,7 +92,7 @@ To switch modes, stop the old consumer, run `hitl bot edit releases --mode polli
 | `GET /health` | `200 {"ok": true}` |
 | `POST /telegram/webhook`, no secret header | `401` |
 | `POST /telegram/webhook`, wrong secret | `403` |
-| `POST /telegram/webhook`, malformed JSON | `400` |
+| `POST /telegram/webhook`, malformed JSON or missing/invalid `update_id` (must be a nonnegative integer) | `400` |
 | `POST /telegram/webhook`, valid secret, handled or ignored | `200` |
 | Body exceeds 1,000,000 bytes | `413` |
 | Update could not be committed or a typed reply is awaiting its prompt ID | `503` |
@@ -244,5 +244,5 @@ behind HTTPS (the platform's load balancer is fine); Telegram refuses plain HTTP
 5. Run `hitl doctor --mode webhook --json` in the receiver environment. Set `HITL_PUBLIC_URL` for a single bot or `public_url` in the named profile to verify the exact URL. Check custom stores separately.
 6. Approve once: the prompt is rewritten and the caller resumes.
 7. Replay the same `update_id` with `curl`: `200`, no second decision.
-8. Let one request expire: status `expired`, reason `timeout`.
+8. Let one request expire: status `expired`, reason `timeout`, option `null`.
 9. `hitl verify-chain` returns `chain ok` after the smoke test.

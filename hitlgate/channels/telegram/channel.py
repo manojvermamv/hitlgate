@@ -25,7 +25,7 @@ from ...core.tokens import token_hash
 from ..base import Capabilities, ChannelError
 from .api import BotApi
 from .parse import callback_id as _callback_id
-from .parse import message_location, parse_event
+from .parse import message_location, parse_event, telegram_update_id
 from .render import build_keyboard, close_body, link_keyboard
 
 TELEGRAM_CAPABILITIES = Capabilities(
@@ -198,29 +198,14 @@ class TelegramChannel:
 
     def handle_raw(self, update: dict[str, Any]) -> PressResult | None:
         """Poll one update: parse, call the handler, apply the result."""
+        update_id = telegram_update_id(update)
+        if update_id is None:
+            return None
         event = self.parse_event(update)
         if event is None:
             return None
-        if hasattr(event, "token"):
-            # The legacy on_press callback has no message_id parameter.
-            request = self.store.find_by_token(token_hash(event.token))
-            if request and request.message_id is not None and request.message_id != event.message_id:
-                return PressResult("This button belongs to a different message.", alert=True)
-            result = self.on_press(
-                event.token,
-                event.index,
-                event.actor_id,
-                event.actor_name,
-                event.chat_id,
-            )
-        else:
-            result = self.on_text(
-                event.chat_id,
-                event.reply_to_message_id,
-                event.actor_id,
-                event.actor_name,
-                event.text,
-            )
+        with self.store.processing_update(update_id) as fresh:
+            result = self._dispatch(event) if fresh else PressResult("Already processed.")
         chat_id, message_id = message_location(update)
         self.apply(
             result,
@@ -229,6 +214,28 @@ class TelegramChannel:
             message_id=message_id,
         )
         return result
+
+    def _dispatch(self, event: Any) -> PressResult:
+        if hasattr(event, "token"):
+            # The legacy on_press callback has no message_id parameter.
+            request = self.store.find_by_token(token_hash(event.token))
+            if request and request.message_id is not None and request.message_id != event.message_id:
+                return PressResult("This button belongs to a different message.", alert=True)
+            return self.on_press(
+                event.token,
+                event.index,
+                event.actor_id,
+                event.actor_name,
+                event.chat_id,
+            )
+        else:
+            return self.on_text(
+                event.chat_id,
+                event.reply_to_message_id,
+                event.actor_id,
+                event.actor_name,
+                event.text,
+            )
 
     def close_api(self) -> None:
         self.api.close()

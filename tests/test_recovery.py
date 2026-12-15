@@ -251,3 +251,17 @@ def test_channel_never_edits_an_unrelated_message(settings):
     assert store.get(req.id).decision.approved
     channel.apply(result.press, callback_id="cb", chat_id=111, message_id=999)
     assert not api.edits
+
+
+def test_poll_skips_missing_update_id_before_valid_press(settings):
+    store = Store(settings.db_path)
+    api = RecordingApi()
+    req, token = make_store_request(store)
+    invalid = callback_update(settings.secret, token, 0)
+    del invalid["update_id"]
+    api.get_updates = Mock(return_value=[invalid, callback_update(settings.secret, token, 1)])
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    poll_forever(TelegramChannel(settings, store, api=api), stop)
+    assert store.get(req.id).decision.option == "deny"
+    assert store.get_meta(OFFSET_KEY) == "11"

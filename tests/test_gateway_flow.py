@@ -46,10 +46,12 @@ def test_deny_press(gateway) -> None:
     assert not box["decision"].approved
 
 
-def test_timeout_is_a_deny(gateway, settings) -> None:
-    decision = gateway.ask("Nobody will answer", timeout=0.25)
+@pytest.mark.parametrize("options", [None, ["approve"], ["later", "skip"]])
+def test_timeout_has_no_selection(gateway, options) -> None:
+    decision = gateway.ask("Nobody will answer", options, timeout=0.05)
     assert decision.status is Status.EXPIRED
-    assert decision.option == "deny"
+    assert decision.option is None
+    assert not decision.approved
     assert decision.reason == "timeout"
     assert decision.request_id
     assert gateway.transport.closed  # the message was rewritten

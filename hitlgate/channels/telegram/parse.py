@@ -15,6 +15,12 @@ from ...core.tokens import parse_callback
 SECRET_HEADER = "x-telegram-bot-api-secret-token"
 
 
+def telegram_update_id(update: object) -> int | None:
+    """Only real integer IDs can safely identify retries across Telegram runners."""
+    value = update.get("update_id") if isinstance(update, dict) else None
+    return value if type(value) is int and value >= 0 else None
+
+
 def constant_time_equals(left: str, right: str) -> bool:
     """Compare two secrets without leaking their common prefix length."""
     return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))

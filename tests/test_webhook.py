@@ -179,12 +179,14 @@ def test_asgi_chunk_limit(webhook, monkeypatch):
     assert receive.await_count == 2
 
 
-def test_vercel_authenticated_valid_body(webhook, settings, monkeypatch):
+@pytest.mark.parametrize("body, expected", [(b'{"update_id":1}', 200), (b"{}", 400)])
+def test_vercel_authenticated_body(webhook, settings, monkeypatch, body, expected):
     from unittest.mock import Mock
     from hitlgate.serverless import vercel
     monkeypatch.setattr(vercel, "_webhook", webhook)
-    handler = Mock(path=WEBHOOK_PATH, headers={"Content-Length": "2", SECRET_HEADER: settings.webhook_secret})
-    handler.rfile.read.return_value = b"{}"
+    headers = {"Content-Length": str(len(body)), SECRET_HEADER: settings.webhook_secret}
+    handler = Mock(path=WEBHOOK_PATH, headers=headers)
+    handler.rfile.read.return_value = body
     vercel.Handler.do_POST(handler)
-    handler.rfile.read.assert_called_once_with(2)
-    assert handler._send.call_args.args[0] == 200
+    handler.rfile.read.assert_called_once_with(len(body))
+    assert handler._send.call_args.args[0] == expected

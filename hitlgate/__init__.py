@@ -27,7 +27,7 @@ from .sdk.client import AsyncClient, Client
 from .stores import MemoryStore, SQLiteStore, open_store
 from .update import handle_update
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     "ApprovalDenied",

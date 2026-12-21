@@ -6,7 +6,7 @@ Use this setup for several scripts on one trusted host. The listener and the job
 
 These steps use a single bot with no `HITL_BOT` selected. For independent bot identities, skip to [Multiple bots](#multiple-bots).
 
-[Install hitlgate](../README.md#install). Create a dedicated bot with @BotFather and press **Start** in its private chat. Run `hitl setup` or `hitl doctor --setup` from a trusted directory. The wizard hides your token and asks before saving to `.env.local`. Keep this file out of version control.
+[Install hitlgate](../README.md#install). Create a dedicated bot with @BotFather and press **Start** in its private chat. Run `hitl setup` or `hitl doctor --setup` from a trusted directory. The wizard hides your token and asks before saving to `.env.local`. Add `.env.local` and `data/` to your project’s `.gitignore`. Installing a package does not update your ignore rules.
 
 Use the same working directory and settings in every shell. The CLI reads process variables first, then `.env.local`, then `.env`. Set both paths in the listener and job shells. For a custom Telegram endpoint, export `HITL_API_BASE` directly in the process environment. The built-in env file loader ignores this setting to protect the bot token.
 
@@ -141,7 +141,9 @@ If a send times out after transmission, Telegram may already have displayed it. 
 
 For messages, photos and documents the client retries connection setup and pool failures, with at most three attempts total. A Telegram 429 can also be retried after the requested delay. Delays above 30 seconds are reported to the caller without an early retry. Read and write failures after a possible send stop immediately. This trades occasional manual recovery for fewer duplicate prompts.
 
-## Upgrade from 0.2.0
+## Upgrade from 0.2.0 to 0.3.0
+
+The `api` extra now installs only Uvicorn. Declare FastAPI or cryptography directly if your own code uses them. The unused `receipts` extra has been removed.
 
 1. Drain or cancel existing prompts, stop writers and back up the database with SQLite's backup facility. Upgrade listener and callers together. The SQLite store adds `confirm_option` on open. Historical audit events remain verifiable with their original, narrower coverage.
 2. Use the literal option ID `approve` for authorization. Other choices return CLI exit 3 and remain available as data. A typed answer still exits 0 for question workflows. Never use a typed question, submission, or status lookup as a deployment gate.
@@ -154,3 +156,21 @@ Keep the state directory private. Telegram recipients can read message contents 
 ## Developer walkthrough
 
 Use a test bot, test data and a simulated job. Have a developer identify the target in two similar prompts, deny one and approve the other. End a short local wait first, then resume by ID. Record a failed test outcome. Ask what ran, whether a retry is safe and where to check. Record any hesitation or incorrect answer before rollout. The automated equivalent in `tests/test_operator.py` checks the software only.
+
+## Prepare a PyPI release
+
+Use a clean checkout of the intended release commit and an empty `dist/`. Set the version in `hitlgate/__init__.py` before building. The wheel, source archive and CLI all use that value. The package description lives in `docs/PYPI.md`.
+
+Run from the repository root with Python 3.11+ and uv installed.
+
+```sh
+uv run --extra dev python -m pytest
+uv build
+uvx twine check --strict dist/*
+python scripts/check_dist.py
+uv publish --dry-run
+```
+
+The install check needs pip, venv, uv and access to the dependency index. It installs each artifact into fresh environments and checks CLI startup, version, setup help and local storage without contacting Telegram. To build with pip tooling instead, install `build` in a virtual environment and use `python -m build` in place of `uv build`.
+
+Review the archives for unexpected files and confirm the repository links point to the released code. The dry run does not verify ownership or reserve the name. Only when ready to publish, authenticate to PyPI and run `uv publish` on the same files. Keep credentials out of the repository. Verify the published version from a fresh environment with `python -m pip install "hitlgate==VERSION"` and `uvx --from "hitlgate==VERSION" hitl --version`, replacing `VERSION` with the release number.

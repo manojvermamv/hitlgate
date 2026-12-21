@@ -6,7 +6,6 @@
 
 Self-hosted Telegram approvals for one bot or many. Each bot has its own SQLite file. Polling needs no inbound port.
 
-![version](https://img.shields.io/badge/version-0.2.0-6f42c1)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/deps-httpx%20%2B%20stdlib-2ea44f)
 ![Telegram](https://img.shields.io/badge/Telegram-Bot%20API-26A5E4?logo=telegram&logoColor=white)
@@ -110,35 +109,25 @@ Polling, webhook, Lambda, Vercel and ASGI all call the same `handle_update()`.
 
 ## Install
 
-**Requirements:** Python 3.11 or newer, a Telegram bot token from [@BotFather](https://t.me/BotFather), and your numeric Telegram id from [@userinfobot](https://t.me/userinfobot).
+Use Python 3.11 or newer. From a source checkout, run `python -m pip install .` in a virtual environment or `uv sync` and use `uv run hitl`.
 
-```bash
-git clone https://github.com/manojvermamv/hitlgate.git
-cd hitlgate
-python -m venv .venv
-```
+After the first PyPI release, choose one installation method.
 
-```powershell
-# Windows
-.venv\Scripts\Activate.ps1
-pip install -e .
-```
+| Use case | Install | Verify |
+|---|---|---|
+| pip in an active virtual environment | `python -m pip install hitlgate` | `hitl --version` |
+| Existing uv project | `uv add hitlgate` | `uv run hitl --version` |
+| Standalone CLI | `uv tool install hitlgate` | `hitl --version` |
 
-```bash
-# Linux / macOS
-source .venv/bin/activate
-pip install -e .
-```
+Run `hitl doctor --mode local` to check storage without Telegram. In a uv project, prefix CLI commands with `uv run`. For Python imports, install in your project environment.
 
-Press **Start** in your bot’s Telegram chat. For a single bot, run `hitl setup` to save credentials to the ignored `.env.local` and check the connection. To configure several bots, start with [named profiles](docs/OPERATIONS.md#multiple-bots).
-
-For manual setup, copy `.env.sample` to `.env.local`, set `TELEGRAM_BOT_TOKEN` and `HITL_ALLOWED_USERS`, then run `hitl doctor`. Keep the tracked `.env` free of secrets. Enable the repository’s secret check with `git config core.hooksPath .githooks`.
+Create a bot with [@BotFather](https://t.me/BotFather), press **Start** in its chat and get your numeric ID from [@userinfobot](https://t.me/userinfobot). In a trusted directory, exclude `.env.local` and `data/` from version control. Run `hitl setup` for one bot or configure [named profiles](docs/OPERATIONS.md#multiple-bots).
 
 ---
 
 ## Quick start: Python
 
-For Python examples, export the environment variables or explicitly load the ignored file before creating a client.
+Export the settings or load the setup file before creating a client.
 
 ```python
 from pathlib import Path
@@ -418,11 +407,11 @@ Set `HITL_REAL=1` on the agent example to use your real bot.
 ## Run the tests
 
 ```bash
-pip install -e ".[dev]"
+python -m pip install -e ".[dev]"
 python -m pytest
 ```
 
-The suite runs offline and covers decisions, retries, multi-bot isolation, webhook routing and CLI exit codes. For an optional live check, run `python examples/manual_e2e.py` with a dedicated test bot and no other listener.
+With uv, run `uv run --extra dev python -m pytest` from a checkout. The suite runs offline and covers decisions, retries, multi-bot isolation, webhook routing and CLI exit codes. For an optional live check, run `python examples/manual_e2e.py` with a dedicated test bot and no other listener.
 
 ---
 

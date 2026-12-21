@@ -4,13 +4,21 @@
 
 ### Stop and ask a human. From any script, agent, or CI job.
 
-Self-hosted Telegram approvals for one bot or many. Each bot has its own SQLite file. Polling needs no inbound port.
+Self-hosted **human-in-the-loop** approval gateway for AI agents, scripts and CI, with Telegram approvals for one bot or many. Each bot has its own SQLite file. Polling needs no inbound port.
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white)
-![Dependencies](https://img.shields.io/badge/deps-httpx%20%2B%20stdlib-2ea44f)
+[![PyPI version](https://img.shields.io/pypi/v/hitlgate?logo=pypi&logoColor=white&color=3775a9)](https://pypi.org/project/hitlgate/)
+[![Python versions](https://img.shields.io/pypi/pyversions/hitlgate?logo=python&logoColor=white)](https://pypi.org/project/hitlgate/)
+[![PyPI downloads](https://img.shields.io/pypi/dm/hitlgate?logo=pypi&logoColor=white&label=downloads)](https://pypistats.org/packages/hitlgate)
+[![Release workflow](https://github.com/manojvermamv/hitlgate/actions/workflows/release.yml/badge.svg)](https://github.com/manojvermamv/hitlgate/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/pypi/l/hitlgate?color=blue)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/manojvermamv/hitlgate?style=flat&logo=github)](https://github.com/manojvermamv/hitlgate/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/manojvermamv/hitlgate?logo=github)](https://github.com/manojvermamv/hitlgate/commits/main)
 ![Telegram](https://img.shields.io/badge/Telegram-Bot%20API-26A5E4?logo=telegram&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-offline%20suite-2ea44f)
-![License](https://img.shields.io/badge/license-MIT-blue)
+![Dependencies](https://img.shields.io/badge/deps-httpx%20%2B%20stdlib-2ea44f)
+
+```sh
+pip install hitlgate        # or: uv add hitlgate  ·  uv tool install hitlgate
+```
 
 [Why](#why-hitlgate) · [Install](#install) · [Quick start](#quick-start-python) · [Cheatsheet](#cheatsheet) · [Usage](#six-entry-points) · [Security](#how-it-stays-safe) · [Docs](#documentation)
 

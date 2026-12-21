@@ -1,5 +1,7 @@
 # hitlgate
 
+**Human-in-the-loop approvals for AI agents, scripts and CI, over Telegram.**
+
 Ask a human to approve an action or answer a question in Telegram from Python, a shell script or CI. Run one bot or several named bots. Polling works without an inbound port. Each bot stores decisions locally in SQLite.
 
 ## Install
@@ -32,3 +34,9 @@ with Client() as client:
 Only an explicit approval authorizes the action. Your application controls execution. Use one polling listener per bot. For a webhook receiver with Uvicorn, install `hitlgate[api]`.
 
 [Documentation and examples](https://github.com/manojvermamv/hitlgate#readme) · [Issue tracker](https://github.com/manojvermamv/hitlgate/issues)
+
+## Links
+
+- Source and issues: https://github.com/manojvermamv/hitlgate
+- Documentation: https://github.com/manojvermamv/hitlgate#readme
+- Releases: https://github.com/manojvermamv/hitlgate/releases

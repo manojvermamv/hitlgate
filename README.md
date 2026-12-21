@@ -6,9 +6,9 @@
 
 Self-hosted **human-in-the-loop** approval gateway for AI agents, scripts and CI, with Telegram approvals for one bot or many. Each bot has its own SQLite file. Polling needs no inbound port.
 
-[![PyPI version](https://img.shields.io/pypi/v/hitlgate?logo=pypi&logoColor=white&color=3775a9)](https://pypi.org/project/hitlgate/)
-[![Python versions](https://img.shields.io/pypi/pyversions/hitlgate?logo=python&logoColor=white)](https://pypi.org/project/hitlgate/)
-[![PyPI downloads](https://img.shields.io/pypi/dm/hitlgate?logo=pypi&logoColor=white&label=downloads)](https://pypistats.org/packages/hitlgate)
+[![PyPI version](https://img.shields.io/pypi/v/hitlgate?logo=pypi&logoColor=white&color=3775a9&cacheSeconds=3600)](https://pypi.org/project/hitlgate/)
+[![Python versions](https://img.shields.io/pypi/pyversions/hitlgate?logo=python&logoColor=white&cacheSeconds=3600)](https://pypi.org/project/hitlgate/)
+[![Install](https://img.shields.io/badge/pip%20install-hitlgate-3775a9?logo=pypi&logoColor=white)](https://pypi.org/project/hitlgate/)
 [![Release workflow](https://github.com/manojvermamv/hitlgate/actions/workflows/release.yml/badge.svg)](https://github.com/manojvermamv/hitlgate/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/pypi/l/hitlgate?color=blue)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/manojvermamv/hitlgate?style=flat&logo=github)](https://github.com/manojvermamv/hitlgate/stargazers)

@@ -23,6 +23,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from . import __version__
 from .channels.base import ChannelError
 from .config import ConfigError, Settings, read_env_file
 from .doctor import Check, DoctorReport, doctor
@@ -475,6 +476,7 @@ def _read_context(path: str | None) -> dict:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hitl", description="Ask a human, from anything.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--bot", help="registered bot name (default: HITL_BOT)")
     parser.add_argument("--db", help="SQLite path (default: HITL_DB)")
     parser.add_argument("--audit-log", help="JSONL path (default: HITL_AUDIT_LOG)")

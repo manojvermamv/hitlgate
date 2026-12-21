@@ -23,10 +23,10 @@ the same recorded updates through both.
 
 For multiple bots, use [named webhook profiles](#named-webhook-profiles). For a single bot, stop polling and run `hitl setup --mode webhook`. A missing registration is expected before the first switch. Supply the same settings to the receiver through its environment. Uvicorn does not load the CLI’s `.env.local` automatically.
 
-Start the receiver behind HTTPS and make sure it can access the same SQLite file as the job.
+Start the receiver behind HTTPS and make sure it can access the same SQLite file as the job. The `api` extra installs Uvicorn. From a uv checkout, run `uv run --extra api uvicorn hitlgate.serverless.asgi:app --host 0.0.0.0 --port 8080`. For a published package, use `python -m pip install "hitlgate[api]"` or `uv add "hitlgate[api]"`.
 
 ```bash
-pip install -e ".[api]"
+python -m pip install ".[api]"  # from a checkout
 uvicorn hitlgate.serverless.asgi:app --host 0.0.0.0 --port 8080
 ```
 
@@ -225,7 +225,8 @@ writes and a `processing_update` context that commits the update claim, decision
 ```dockerfile
 FROM python:3.12-slim
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml LICENSE NOTICE.md ./
+COPY docs/PYPI.md ./docs/
 COPY hitlgate/ ./hitlgate/
 RUN pip install --no-cache-dir ".[api]"
 ENV HITL_DB=/data/hitl.sqlite HITL_AUDIT_LOG=/data/audit.jsonl

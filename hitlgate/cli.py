@@ -15,17 +15,19 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sqlite3
 import sys
-import time
+import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from .channels.base import ChannelError
-from .config import ConfigError, Settings, load_env_file, read_env_file
+from .config import ConfigError, Settings, read_env_file
 from .doctor import Check, DoctorReport, doctor
-from .setup import setup
+from .setup import configure_bot, setup
+from .registry import BotRegistry, exclusive
 from .core.logs import install_redaction, redact_text
 from .core.models import Kind, Status
 from .core.render import execution_status, format_time
@@ -58,21 +60,25 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
 
     Read-only commands must keep working while ``.env`` still holds placeholders.
     """
-    load_env_file(Path(".env.local"))
-    load_env_file(Path(".env"))
-    db = getattr(args, "db", None) or os.environ.get("HITL_DB") or "data/hitl.sqlite"
-    audit = (
-        getattr(args, "audit_log", None)
-        or os.environ.get("HITL_AUDIT_LOG")
-        or "data/audit.jsonl"
-    )
-    return Path(db), Path(audit)
+    if args.bot is not None:
+        return BotRegistry.load().paths(args.bot)
+    env = _environment(args)
+    return Path(env.get("HITL_DB") or "data/hitl.sqlite"), Path(env.get("HITL_AUDIT_LOG") or "data/audit.jsonl")
+
+
+def _environment(args):
+    env = {**read_env_file(Path(".env")), **read_env_file(Path(".env.local")), **os.environ}
+    if args.db:
+        env["HITL_DB"] = args.db
+    if args.audit_log:
+        env["HITL_AUDIT_LOG"] = args.audit_log
+    return env
 
 
 def build_settings(args: argparse.Namespace) -> Settings:
-    """Full settings for commands that actually talk to Telegram."""
-    db, audit = _paths(args)
-    return replace(Settings.from_env(), db_path=db, audit_path=audit)
+    if args.bot is not None:
+        return BotRegistry.load().settings(args.bot)
+    return Settings.from_env(_environment(args))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -85,8 +91,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     install_redaction(logging.getLogger("hitlgate"), logging.getLogger("httpx"))
     try:
         return _dispatch(args)
+    except EOFError:
+        print("Cancelled. No changes saved.", file=sys.stderr)
+        return EXIT_USAGE
     except ConfigError as exc:
-        print(f"config: {exc}", file=sys.stderr)
+        if args.command == "doctor" and args.json:
+            print(json.dumps(DoctorReport(args.mode or "profile", (Check("config", False, str(exc)),), 2).to_dict()))
+        else:
+            print(f"config: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except (ChannelError, OSError, sqlite3.Error) as exc:
         print(f"Operation failed: {redact_text(str(exc))}. Check delivery and local storage.",
@@ -100,45 +112,124 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_CANCELLED
 
 
+def _manage(args):
+    bots = BotRegistry.load()
+    if args.action == "list":
+        if bots.names:
+            print(f"{'BOT':20} {'MODE':10} CONFIGURATION")
+        for name in bots.names:
+            mode = bots.profile(name).get("mode", "polling")
+            try:
+                bots.settings(name)
+                status = "configured"
+            except ConfigError:
+                status = "needs setup"
+            label = mode if mode in ("polling", "webhook") else "invalid"
+            print(f"{name:20} {label:10} {status}")
+        if not bots.names:
+            print("No bots registered. Run hitl bot add NAME.")
+        return EXIT_OK
+    if args.action == "add" and args.name in bots.names:
+        raise ConfigError("Name already registered. Use hitl bot edit NAME.")
+    if args.action != "add":
+        bots.profile(args.name)
+    if args.action == "remove":
+        db, _ = bots.paths(args.name)
+        if db.exists() and Store(db).list_open():
+            print("Warning: open requests remain. Stop the listener and resolve them first.")
+        if not sys.stdin.isatty() or input("Type the bot name to remove its registration: ") != args.name:
+            raise ConfigError("Cancelled. No changes saved.")
+        bots.remove(args.name)
+        print("Registration removed. State and audit history retained.")
+        return EXIT_OK
+    report = configure_bot(bots, args.name, args.mode, args.token_env)
+    return report.exit_code
+
+
+def _profile_check(bots, name, mode):
+    try:
+        return doctor(bots.settings(name, local=mode == "local"), mode=mode)
+    except ConfigError as exc:
+        return DoctorReport(mode or "profile", (Check("config", False, str(exc)),), EXIT_USAGE)
+
+
 def _preflight(args: argparse.Namespace) -> int:
     if args.command == "setup" or args.setup:
-        if args.db or args.audit_log:
-            raise ConfigError("Use HITL_DB and HITL_AUDIT_LOG for interactive setup.")
-        report = setup(mode=args.mode)
+        if args.db or args.audit_log or getattr(args, "all", False):
+            raise ConfigError("Interactive setup configures one bot at a time without path overrides.")
+        report = setup(mode=args.mode, bot=args.bot)
+        if args.bot is not None:
+            return report.exit_code
+    elif args.all:
+        bots = BotRegistry.load()
+        if not bots.names:
+            raise ConfigError("No bots registered. Run hitl bot add NAME.")
+        reports = {n: _profile_check(bots, n, args.mode) for n in bots.names}
+        code = max(r.exit_code for r in reports.values())
+        healthy = sum(r.ready for r in reports.values())
+        failed = len(reports) - healthy
+        if args.json:
+            print(json.dumps({"ready": code == 0, "exit_code": code,
+                              "healthy": healthy, "failed": failed,
+                              "bots": {n: r.to_dict() for n, r in reports.items()}}))
+        else:
+            for name, result in reports.items():
+                print(name)
+                _show(result, False, name)
+            print(f"{healthy} healthy · {failed} failed")
+        return code
+    elif args.bot is not None:
+        report = _profile_check(BotRegistry.load(), args.bot, args.mode)
     else:
         try:
-            env = {**read_env_file(Path(".env")), **read_env_file(Path(".env.local")), **os.environ}
+            report = doctor(mode=args.mode, env=_environment(args))
         except (OSError, UnicodeError):
-            error = Check("config", False, "Check permissions and UTF-8 encoding of .env.local and .env.")
-            report = DoctorReport(args.mode, (error,), EXIT_USAGE)
-        else:
-            if args.db:
-                env["HITL_DB"] = args.db
-            if args.audit_log:
-                env["HITL_AUDIT_LOG"] = args.audit_log
-            report = doctor(mode=args.mode, env=env)
-    if getattr(args, "json", False):
+            raise ConfigError("Check permissions and UTF-8 encoding of .env.local and .env.") from None
+    return _show(report, getattr(args, "json", False), args.bot)
+
+
+def _show(report, as_json, name=None):
+    if as_json:
         print(json.dumps(report.to_dict()))
     else:
         for check in report.checks:
             print(f"[{'ok' if check.ok else 'FAIL'}] {check.name}  {check.message}")
         if report.exit_code == EXIT_USAGE and report.mode != "local":
             suffix = " --mode webhook" if report.mode == "webhook" else ""
-            print(f"For interactive bot setup, run hitl doctor --setup{suffix}.")
+            print(f"For interactive bot setup, run {_command(name)} doctor --setup{suffix}.")
         print(f"{report.mode} checks {'passed' if report.ready else 'failed'}.")
     return report.exit_code
 
 
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "bot":
+        if args.bot is not None or args.db or args.audit_log:
+            raise ConfigError("Use hitl bot ACTION NAME without global overrides.")
+        return _manage(args)
+    if getattr(args, "all", False):
+        if args.bot is not None:
+            raise ConfigError("Select either --bot or --all.")
+    elif args.bot is None:
+        args.bot = os.environ.get("HITL_BOT")
+    if (args.bot is not None or getattr(args, "all", False)) and (args.db or args.audit_log):
+        raise ConfigError("Named bots use isolated storage. Remove --db and --audit-log.")
     if args.command in ("doctor", "setup"):
         return _preflight(args)
     if args.command in ("send", "ask"):
         settings = build_settings(args)
         return _send(args, settings) if args.command == "send" else _ask(args, settings)
     if args.command == "telegram":
-        return _telegram(args, build_settings(args))
+        settings = build_settings(args)
+        if settings.bot_name and args.action == "mode":
+            if args.kind != settings.bot_mode:
+                raise ConfigError("First set the intended mode with hitl bot edit NAME --mode MODE.")
+            if args.secret or (args.url and settings.public_url and args.url != settings.public_url):
+                raise ConfigError("Use the registered webhook settings without conflicting overrides.")
+            with exclusive(settings.db_path.parent / "polling.lock"):
+                return _telegram(args, settings)
+        return _telegram(args, settings)
     if args.command == "serve":
-        return _serve(args, build_settings(args))
+        return _serve(args)
 
     # Everything below is local: no token, no allow-list, no network.
     db, audit = _paths(args)
@@ -158,8 +249,11 @@ def _dispatch(args: argparse.Namespace) -> int:
 
 
 def _send(args: argparse.Namespace, settings: Settings) -> int:
-    with Client(settings) as client:
+    client = Client(settings, start=False)
+    try:
         client.send_message(args.text, args.chat)
+    finally:
+        client.stop()
     print("sent")
     return EXIT_OK
 
@@ -171,6 +265,8 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
     timeout = parse_duration(args.timeout) if args.timeout else settings.default_timeout
     client = Client(settings, start=False)
     try:
+        if settings.bot_name and not args.submit:
+            client.start()  # Claim polling before sending a prompt.
         request = client.submit(
             args.prompt, options, kind=Kind.QUESTION if input_type else Kind.APPROVAL,
             timeout=timeout, context=_read_context(args.context), source=args.source,
@@ -181,16 +277,20 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
             print(request.id)
             return EXIT_OK
         if request.status is Status.OPEN:
-            _waiting(request)
+            _waiting(request, args.bot)
             client.start()
         return _report(client.wait_for(request.id, timeout), args)
     finally:
         client.stop()
 
 
-def _waiting(request) -> None:
+def _command(bot):
+    return f"hitl --bot {bot}" if bot else "hitl"
+
+
+def _waiting(request, bot) -> None:
     print(f"Waiting for #{request.id} · expires {format_time(request.expires_at)} · "
-          f"check with hitl get {request.id}", file=sys.stderr, flush=True)
+          f"check with {_command(bot)} get {request.id}", file=sys.stderr, flush=True)
 
 
 def _telegram(args: argparse.Namespace, settings: Settings) -> int:
@@ -212,40 +312,76 @@ def _telegram(args: argparse.Namespace, settings: Settings) -> int:
         if args.kind == "polling":
             channel.use_polling(drop_pending=drop)
             print("telegram mode: polling (webhook removed)")
-            print("start the listener with: hitl serve")
+            print(f"Start the listener with {_command(settings.bot_name)} serve")
             return EXIT_OK
 
         url = args.url or settings.public_url
         channel.use_webhook(url, drop_pending=drop)
-        print(f"telegram mode: webhook -> {url}")
-        print(f"secret header value: {settings.webhook_secret}")
+        print("telegram mode: webhook registered")
         print("serve the endpoint with: uvicorn hitlgate.serverless.asgi:app")
         return EXIT_OK
     finally:
         channel.close_api()
 
 
-def _serve(args: argparse.Namespace, settings: Settings) -> int:
-    """Run the inbound loop here (long polling) and keep it running."""
-    settings.require_allowlist()
-    client = Client(settings, start=False)
+def _wait_for_stop():
+    stop = threading.Event()
+    previous = signal.signal(signal.SIGTERM, lambda *_: stop.set())
     try:
-        channel = client.transport
-        if hasattr(channel, "use_polling"):
-            channel.use_polling(drop_pending=bool(args.drop_pending))
-        client.start()
-        print("polling for answers; Ctrl+C to stop", flush=True)
-        while True:
-            time.sleep(3600)
+        stop.wait()
     except KeyboardInterrupt:
-        return EXIT_OK
+        pass
     finally:
-        client.stop()
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _serve(args: argparse.Namespace) -> int:
+    if args.drop_pending and (args.all or args.bot is not None):
+        raise ConfigError("Discarding updates requires an explicit telegram mode command per bot.")
+    bots = BotRegistry.load() if args.all else None
+    names = bots.names if bots else [args.bot]
+    clients = []
+    failed = False
+    try:
+        for name in names:
+            if bots and bots.profile(name).get("mode") == "webhook":
+                print(f"{name}: webhook profile, skipping polling.")
+                continue
+            try:
+                settings = bots.settings(name) if bots else build_settings(args)
+                settings.require_allowlist()
+                client = Client(settings, start=False)
+                try:
+                    if not settings.bot_name:
+                        client.transport.check_polling()
+                        if args.drop_pending:
+                            client.transport.use_polling(drop_pending=True)
+                    client.start()
+                except BaseException:
+                    client.stop()
+                    raise
+                clients.append(client)
+                print(f"{name or 'default'}: polling for answers. Ctrl+C to stop.", flush=True)
+            except (ConfigError, ChannelError, OSError, sqlite3.Error) as exc:
+                if not args.all:
+                    raise
+                failed = True
+                print(f"{name}: failed to start ({type(exc).__name__}). Run hitl --bot {name} doctor.",
+                      file=sys.stderr)
+        if not clients:
+            raise ConfigError("No polling bots started. Check hitl doctor --all.")
+        _wait_for_stop()
+    finally:
+        for client in clients:
+            client.request_stop()
+        for client in clients:
+            client.stop()
+    return EXIT_ERROR if failed else EXIT_OK
 
 
 def _report(decision, args: argparse.Namespace) -> int:
     if decision.status is Status.OPEN:
-        print(f"Wait ended. Request still open. Check with hitl get {decision.request_id}",
+        print(f"Wait ended. Request still open. Check with {_command(args.bot)} get {decision.request_id}",
               file=sys.stderr)
     payload = decision.to_dict()
     if args.json:
@@ -298,7 +434,7 @@ def _wait_cmd(args: argparse.Namespace, db: Path, audit: Path) -> int:
     timeout = parse_duration(args.timeout) if args.timeout else None
     request = gateway.get(args.request_id)
     if request and request.status is Status.OPEN:
-        _waiting(request)
+        _waiting(request, args.bot)
     decision = gateway.wait_for(args.request_id, timeout)
     return _report(decision, args)
 
@@ -339,18 +475,30 @@ def _read_context(path: str | None) -> dict:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hitl", description="Ask a human, from anything.")
+    parser.add_argument("--bot", help="registered bot name (default: HITL_BOT)")
     parser.add_argument("--db", help="SQLite path (default: HITL_DB)")
     parser.add_argument("--audit-log", help="JSONL path (default: HITL_AUDIT_LOG)")
     parser.add_argument("--log-level", default="warning")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    bot = sub.add_parser("bot", help="manage named bots")
+    actions = bot.add_subparsers(dest="action", required=True)
+    actions.add_parser("list")
+    for action in ("add", "edit", "remove"):
+        command = actions.add_parser(action)
+        command.add_argument("name")
+        if action != "remove":
+            command.add_argument("--mode", choices=["polling", "webhook"])
+            command.add_argument("--token-env", help="environment variable holding the bot token")
+
     check = sub.add_parser("doctor", help="check local storage and Telegram setup")
-    check.add_argument("--mode", choices=["polling", "webhook", "local"], default="polling")
+    check.add_argument("--all", action="store_true", help="check all registered bots")
+    check.add_argument("--mode", choices=["polling", "webhook", "local"])
     output = check.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="noninteractive CI report")
     output.add_argument("--setup", action="store_true", help="run interactive setup first")
-    wizard = sub.add_parser("setup", help="configure .env.local interactively and run doctor")
-    wizard.add_argument("--mode", choices=["polling", "webhook"], default="polling")
+    wizard = sub.add_parser("setup", help="configure the selected bot interactively and run doctor")
+    wizard.add_argument("--mode", choices=["polling", "webhook"])
 
     send = sub.add_parser("send", help="send a plain message")
     send.add_argument("text")
@@ -392,6 +540,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("verify-chain", help="verify the event hash chain")
 
     serve = sub.add_parser("serve", help="run the long-polling listener here")
+    serve.add_argument("--all", action="store_true", help="run all registered polling profiles")
     serve.add_argument("--drop-pending", action="store_true",
                        help="discard updates queued while the bot was offline")
 

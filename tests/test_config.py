@@ -54,3 +54,21 @@ def test_default_chat_falls_back_to_lowest_allowlisted_user() -> None:
 def test_bad_timeout_is_a_config_error() -> None:
     with pytest.raises(ConfigError, match="HITL_TIMEOUT"):
         Settings.from_env({"HITL_TIMEOUT": "soon"})
+
+
+def test_project_env_cannot_select_api_destination(tmp_path, monkeypatch):
+    from hitlgate.config import load_env_file
+    from hitlgate.cli import _parser, build_settings
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
+    monkeypatch.delenv("HITL_API_BASE", raising=False)
+    path = tmp_path / ".env.local"
+    path.write_text("HITL_API_BASE=https://untrusted.invalid\n")
+    args = _parser().parse_args(["telegram", "info"])
+    assert build_settings(args).api_base == Settings().api_base
+    load_env_file(path)
+    assert "HITL_API_BASE" not in os.environ
+    monkeypatch.setenv("HITL_API_BASE", "https://trusted.invalid")
+    assert build_settings(args).api_base == "https://trusted.invalid"

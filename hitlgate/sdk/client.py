@@ -14,9 +14,11 @@ import asyncio
 import logging
 import threading
 from collections.abc import Sequence
+from contextlib import ExitStack
 from typing import Any, Self
 
-from ..config import Settings
+from ..config import ConfigError, Settings
+from ..registry import exclusive
 from ..core.audit import AuditLog
 from ..core.models import Decision, Option, Request
 from ..core.store import Store
@@ -44,7 +46,11 @@ class Client:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         if start:
-            self.start()
+            try:
+                self.start()
+            except BaseException:
+                self.stop()
+                raise
 
     def _default_transport(self) -> Transport:
         from ..channels.telegram import TelegramChannel
@@ -62,14 +68,32 @@ class Client:
     def start(self) -> Client:
         if self._threads:
             return self
-        for target, name in ((self._poll, "hitlgate-poll"), (self._reap, "hitlgate-reaper")):
-            thread = threading.Thread(target=target, name=name, daemon=True)
-            thread.start()
-            self._threads.append(thread)
+        name = self.settings.bot_name
+        with ExitStack() as resources:
+            if name:
+                if self.settings.bot_mode != "polling":
+                    raise ConfigError(f"{name}: webhook profile. Use submit and wait with a receiver.")
+                resources.enter_context(exclusive(self.settings.db_path.parent / "polling.lock"))
+                if hasattr(self.transport, "check_polling"):
+                    self.transport.check_polling()
+            self._stop.clear()
+            owner = resources.pop_all()
+            poll = threading.Thread(target=self._poll, args=(owner,), daemon=True,
+                                    name=f"hitlgate-poll-{name or 'default'}")
+            try:
+                poll.start()
+            except BaseException:
+                owner.close()
+                raise
+            self._threads.append(poll)
+        reap = threading.Thread(target=self._reap, daemon=True, name=f"hitlgate-reaper-{name or 'default'}")
+        reap.start()
+        self._threads.append(reap)
         return self
 
-    def _poll(self) -> None:
-        self.transport.run_forever(self._stop)
+    def _poll(self, owner: ExitStack) -> None:
+        with owner:
+            self.transport.run_forever(self._stop)
 
     def _reap(self) -> None:
         while not self._stop.wait(REAP_INTERVAL):
@@ -78,8 +102,12 @@ class Client:
             except Exception as exc:  # noqa: BLE001 - the reaper must keep running
                 log.warning("expiry sweep failed: %s", exc)
 
-    def stop(self) -> None:
+    def request_stop(self) -> None:
+        """Signal all listeners before waiting for any one long poll."""
         self._stop.set()
+
+    def stop(self) -> None:
+        self.request_stop()
         if not self._threads and hasattr(self.transport, "close_api"):
             self.transport.close_api()
         for thread in self._threads:
@@ -236,10 +264,10 @@ class AsyncClient:
     async def request_approval(
         self, prompt: str, options: Any = None, **kwargs: Any
     ) -> Decision:
-        return await asyncio.to_thread(self._client.request_approval, prompt, options, **kwargs)
+        return await self.ask(prompt, options, **kwargs)
 
     async def ask_human(self, prompt: str, options: Any = None, **kwargs: Any) -> Decision:
-        return await asyncio.to_thread(self._client.ask_human, prompt, options, **kwargs)
+        return await self.ask(prompt, options, **kwargs)
 
     async def submit(self, prompt: str, options: Any = None, **kwargs: Any) -> Request:
         return await asyncio.to_thread(self._client.submit, prompt, options, **kwargs)

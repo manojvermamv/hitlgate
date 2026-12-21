@@ -20,6 +20,10 @@ from .models import Status
 from .store import StoreProtocol
 
 
+class DeliveryPending(Exception):
+    """Roll back the update claim so the runner can retry after sendMessage returns."""
+
+
 @dataclass(frozen=True)
 class UpdateResult:
     """What happened, plus what the channel should show."""
@@ -96,6 +100,16 @@ def handle_update(
 
         if isinstance(event, TextEvent):
             press = handle_text(event, store=store, settings=settings, audit=audit, clock=clock)
+            if (not press.request_id and event.reply_to_message_id and event.chat_id
+                    and event.actor_id in settings.allowed_users):
+                # A separate sender may still be waiting for Telegram's message ID.
+                # Never infer the target. Only a later exact match can resolve it.
+                now = clock()
+                if any(r.expects_text and r.message_id is None and r.chat_id == event.chat_id
+                       and r.actor_id in (None, event.actor_id)
+                       and r.created_at <= now < min(r.created_at + 30, r.expires_at)
+                       for r in store.list_open()):
+                    raise DeliveryPending
             # Never edit the human's own reply; only the prompt message is ours.
             return UpdateResult(action="text", press=press, chat_id=event.chat_id)
 

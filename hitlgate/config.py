@@ -41,7 +41,8 @@ def read_env_file(path: Path) -> dict[str, str]:
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.split(" #")[0].strip().strip('"').strip("'")
-        if key:
+        # The API host receives the bot token. Only trust explicit process/SDK settings.
+        if key and key.upper() != "HITL_API_BASE":
             values.setdefault(key, value)
     return values
 
@@ -71,19 +72,21 @@ def _int_set(raw: str) -> frozenset[int]:
 
 @dataclass(frozen=True)
 class Settings:
-    bot_token: str = ""
+    bot_token: str = field(default="", repr=False)
     allowed_users: frozenset[int] = field(default_factory=frozenset)
     chat_id: int | None = None
     db_path: Path = Path("data/hitl.sqlite")
     audit_path: Path = Path("data/audit.jsonl")
-    secret: str = ""
+    secret: str = field(default="", repr=False)
     default_timeout: float = 600.0
     api_base: str = "https://api.telegram.org"
     poll_timeout: int = 25
     log_level: str = "info"
     confirm_window: float = 120.0
-    webhook_secret: str = ""
-    public_url: str = ""
+    webhook_secret: str = field(default="", repr=False)
+    public_url: str = field(default="", repr=False)
+    bot_name: str = ""
+    bot_mode: str = ""
 
     def __post_init__(self) -> None:
         # A webhook secret is always derived, so a missing value is never a mode
@@ -94,6 +97,9 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
+        if env is None and "HITL_BOT" in os.environ:
+            from .registry import BotRegistry
+            return BotRegistry.load().settings(os.environ["HITL_BOT"])
         e = os.environ if env is None else env
         token = e.get("TELEGRAM_BOT_TOKEN", "").strip()
         secret = e.get("HITL_SECRET", "").strip()

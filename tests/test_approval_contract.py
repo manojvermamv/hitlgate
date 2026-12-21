@@ -85,3 +85,12 @@ def test_button_labels_must_remain_distinguishable(gateway, labels):
     with pytest.raises(ValueError, match="label"):
         gateway.submit("Deploy?", [Option("approve", labels[0]), Option("deny", labels[1])])
     assert not gateway.pending()
+
+
+def test_oversize_preserves_custom_denial(gateway):
+    deny = Option("deny", "Reject", popup="Rejected", alert=True, confirm=True, value="stop")
+    req = gateway.submit("x" * 5000, [Option("approve", "Approve"), deny])
+    assert gateway.get(req.id).options == (deny,)
+    assert not gateway.transport.press("deny").changed
+    assert gateway.transport.press("deny").changed
+    assert gateway.wait_for(req.id).value == "stop"

@@ -1,12 +1,14 @@
-# One host, one listener
+# Running hitlgate on one host
 
-Use this setup for several scripts on one trusted host. The listener and the jobs share a local SQLite file. Each bot needs its own database and one polling listener. A webhook still requires shared storage. A different machine's local file cannot see the decision.
+Use this setup for several scripts on one trusted host. The listener and the jobs share a local SQLite file. Each bot needs its own database and either one polling listener or a webhook receiver. Both modes require shared storage. A different machine's local file cannot see the decision.
 
 ## Set up
 
+These steps use a single bot with no `HITL_BOT` selected. For independent bot identities, skip to [Multiple bots](#multiple-bots).
+
 [Install hitlgate](../README.md#install). Create a dedicated bot with @BotFather and press **Start** in its private chat. Run `hitl setup` or `hitl doctor --setup` from a trusted directory. The wizard hides your token and asks before saving to `.env.local`. Keep this file out of version control.
 
-Use the same working directory and settings in every shell. The CLI reads process variables first, then `.env.local`, then `.env`. Set both paths in the listener and job shells.
+Use the same working directory and settings in every shell. The CLI reads process variables first, then `.env.local`, then `.env`. Set both paths in the listener and job shells. For a custom Telegram endpoint, export `HITL_API_BASE` directly in the process environment. The built-in env file loader ignores this setting to protect the bot token.
 
 ```bash
 umask 077
@@ -15,7 +17,7 @@ export HITL_DB="$HOME/.local/state/hitlgate/approvals.sqlite"
 export HITL_AUDIT_LOG="$HOME/.local/state/hitlgate/audit.jsonl"
 ```
 
-In the listener shell, run the following commands. Starting `serve` removes any webhook registered for this bot. Avoid using a bot that another service relies on.
+Start one listener per bot. If a webhook is active, `serve` refuses to take over. Only switch with `hitl telegram mode polling` after confirming the bot belongs to this deployment.
 
 ```bash
 hitl doctor && hitl serve
@@ -41,18 +43,90 @@ Run `hitl doctor` as the service user with the same environment as the job. It n
 | Chat unavailable | Press **Start** in the private chat or add the bot to the group. A private recipient must be an approver. A blank chat ID selects the lowest allowed user ID. |
 | Shell or CI | Inject secrets through the runner and use `hitl doctor --json`. Stop on a nonzero exit. The report includes `ready`, `mode`, `exit_code` and individual `checks`. |
 | Webhook deployment | Run [`hitl doctor --mode webhook`](SERVERLESS.md#1-switch-the-bot) after registration. |
-| Local storage only | Run `hitl doctor --mode local` without bot credentials. Use `--db` and `--audit-log` before `doctor` to override paths. |
+| Local storage only | Run `hitl doctor --mode local` without bot credentials. Only the single-bot workflow accepts `--db` and `--audit-log` before `doctor`. |
 
 **Python** can run `hitlgate.setup()` interactively. It leaves the process environment unchanged. Export the settings or call `load_env_file(Path(".env.local"))` before `hitlgate.doctor()`. With explicit settings, use `report = hitlgate.doctor(settings)` or `report = await asyncio.to_thread(hitlgate.doctor, settings)`. Check `report.ready` before starting the client.
 
 **What a pass means** — Doctor briefly takes a SQLite write lock and rolls back, opens an existing audit file for append without writing, and uses temporary probes for missing files. It cannot verify that processes share storage. Telegram checks use only `getMe`, `getChat` and `getWebhookInfo`. Use the smoke test above to verify actual delivery and replies. Doctor cannot detect another poller or verify the deployed webhook secret.
 
+## Multiple bots
+
+Use a separate bot for a different identity, approval policy or audit history. If projects share those, one bot and a distinct `--source` per project is simpler.
+
+```bash
+hitl bot add prod
+hitl bot add staging
+hitl bot list
+hitl doctor --all
+```
+
+Choose polling or webhook when prompted. The wizard shows the identity, chat, storage and delivery checks before asking to save. To keep tokens out of the registry, use `hitl bot add staging --token-env STAGING_BOT_TOKEN` instead of the second command. Supply that variable through your secret manager during setup and in every process that contacts Telegram. Otherwise the wizard requests hidden input and stores the token in plaintext in the private registry. `hitl bot list` reports local configuration offline. Use `hitl doctor --all --json` in CI for per-bot checks, healthy and failed totals, and a combined exit code.
+
+**Selection** — Put `--bot NAME` before the command or export `HITL_BOT`. The flag wins. An unknown name fails. With neither, the original single-bot configuration applies. Named bots ignore project env files and global storage overrides. Explicit `--all` checks or serves the entire registry. It cannot be combined with `--bot`.
+
+### Shared jobs
+
+Start `hitl serve --all` in its own terminal, or `hitl --bot prod serve` for just one polling bot. It skips webhook profiles, reports startup failures and keeps healthy polling profiles running. Restart it to pick up changes or retry failed starts. Use these commands in a second shell on the same host.
+
+```bash
+export HITL_BOT=prod
+id=$(hitl ask "Deploy build 941?" --source payments --idem deploy-941 --submit) || exit $?
+hitl wait "$id" --timeout 5m || exit $?
+printf 'Approved %s\n' "$id"
+```
+
+Keep the same profile for `get`, `wait`, `cancel`, `pending` and `verify-chain`. A blocking `hitl --bot prod ask "Deploy?"` starts its own listener. Use it only when no other process owns polling. A local lock protects named listeners sharing the same state directory. It cannot detect another host or a legacy client using the same token.
+
+### Python clients
+
+For standalone polling, stop any shared listener for the selected bots first. This example runs two independent requests concurrently.
+
+```python
+import asyncio
+from hitlgate import AsyncClient, BotRegistry
+
+async def run():
+    bots = BotRegistry.load()
+    async with AsyncClient(bots.settings("prod")) as prod, AsyncClient(bots.settings("staging")) as staging:
+        return await asyncio.gather(prod.ask("Deploy build 941?"), staging.ask("Reset staging?"))
+
+production, staging = asyncio.run(run())
+```
+
+For shared jobs, use `Client(bots.settings("prod"), start=False)`, call `submit` and `wait_for`, then `stop()` in a `finally` block. Entering the context manager starts polling. In Python, `setup(bot="prod")` and `doctor(bots.settings("prod"))` use the same checks as the CLI.
+
+### Registry and storage
+
+On Linux, the default registry is `~/.config/hitlgate/bots.toml`. Each bot has its own `~/.local/state/hitlgate/<bot-id>/hitl.sqlite` and `audit.jsonl`. The numeric ID keeps history stable across profile names. The XDG config and state variables are respected. On macOS the root is `~/Library/Application Support/hitlgate`, and on Windows it is `%LOCALAPPDATA%\hitlgate`.
+
+Set `HITL_HOME` to use one absolute private directory for both configuration and state. An existing `bots.json` continues using its previous directory and format. Keep one registry outside your repositories. Use separate OS accounts or deployments for mutually untrusted programs.
+
+For CI provisioning, use a token reference and pin the verified numeric Telegram bot ID. The wizard fills in this ID automatically. This sample shows a single profile.
+
+```toml
+[bots.prod]
+bot_id = 123456789
+token_env = "PROD_BOT_TOKEN"
+allowed_users = [987654321]
+mode = "polling"
+```
+
+Use `hitl --bot prod doctor` to verify the deployment. CLI edits rewrite the registry, so keep comments in a separate deployment template.
+
+### Edit, rotate or remove a bot
+
+Check `hitl --bot prod pending`. Finish or cancel open requests, then stop the listener before `hitl bot edit prod` or `hitl bot remove prod`. Rotation keeps the same bot ID and history but changes the derived signing keys. Old buttons stop working. Restart receivers and re-register webhooks after rotation. Removal retains local state and leaves Telegram registration unchanged. To retire a webhook, remove its registration before deleting the local profile. Register a different bot under a fresh name. See [webhook deployment](SERVERLESS.md#named-webhook-profiles).
+
 ## What happened?
 
-- **Typed answer still pending** — Check that Telegram shows the original question above the input box. If the ForceReply prompt disappeared or the question has buttons, select **Reply** on the question and send the answer again. A standalone message cannot resolve a request. In groups the prompt can appear for other members too, but only an authorized sender can answer.
+Use the same `--bot NAME` or exported `HITL_BOT` as the original request for every command below.
+
+- **Unknown bot or missing request** — Check `hitl bot list`, the service account and `HITL_HOME`. A request ID is only meaningful in its own bot’s store.
+- **Polling lock busy** — Another local listener may already own this bot. Use [submit and wait](#shared-jobs) or stop that listener. The OS releases the lock when the process exits.
+- **Typed answer still pending** — A fast reply may arrive before the prompt ID is saved. The listener allows retries for up to 30 seconds after question creation. Check `hitl get "$id"` first. If the question is still open, select **Reply** on the original message and send the answer again. Standalone text cannot resolve a request.
 - **No prompt** — Check the CLI error, bot identity and destination. A send error exits 1. A cancellation can leave an old message on the phone. Check the stored status before retrying.
 - **No answer yet** — Use `hitl pending` and `hitl get "$id"`. Check the listener logs for polling conflicts, then check that both processes use the same absolute database path.
-- **Wait ended** — Exit 4 means the local wait ended or the request expired. An open request can still receive a decision. Wait on the same ID or explicitly cancel it with `hitl cancel "$id"`. A local cancellation cannot edit a remote message by itself.
+- **Wait ended** — Exit 4 means the local wait ended or the request expired. Expired requests have no selected option. Check `decision.approved` before executing an action. An open request can still receive a decision. Wait on the same ID or explicitly cancel it with `hitl cancel "$id"`. A local cancellation cannot edit a remote message by itself.
 - **Approved, execution unreported** — Check the executor before retrying. The operation might have succeeded, failed or never started. The trusted executor calls `client.record_outcome(id, {"ok": True})` on known success or uses `False` for a known failure. Telegram edits are best effort. The database is authoritative.
 - **Duplicate execution risk** — Matching retries can share a decision. Use one executor or deduplicate the operation at its destination. Build the prompt from the exact target and immutable inputs the executor uses. Anyone with direct credentials can act independently of this library.
 

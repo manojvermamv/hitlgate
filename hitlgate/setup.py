@@ -11,10 +11,15 @@ from pathlib import Path
 
 from .config import ConfigError, Settings, read_env_file
 from .doctor import DoctorReport, doctor
+from .registry import BotRegistry
 
 
-def setup(*, mode: str = "polling") -> DoctorReport:
+def setup(*, mode: str | None = None, bot: str | None = None) -> DoctorReport:
     """Prompt on a terminal, save confirmed edits and return the preflight."""
+    name = os.environ.get("HITL_BOT") if bot is None else bot
+    if name is not None:
+        return configure_bot(BotRegistry.load(), name, mode)
+    mode = mode or "polling"
     if mode not in ("polling", "webhook"):
         raise ConfigError("Setup supports polling or webhook mode.")
     if not sys.stdin.isatty():
@@ -24,35 +29,9 @@ def setup(*, mode: str = "polling") -> DoctorReport:
         raise ConfigError("Refusing to replace a symlink. Edit .env.local directly.")
     original = path.read_text(encoding="utf-8") if path.exists() else ""
     local = read_env_file(path)
-    changes = {}
-    print("Open @BotFather and use /newbot if needed. Press Start in your bot's chat.")
-    print("Use your numeric Telegram user ID (available from @userinfobot).")
     print("Keep .env.local out of version control. Only run setup in a trusted directory.")
-    print("Enter keeps the current value. Type - to clear an optional value.")
-    fields = [
-        ("TELEGRAM_BOT_TOKEN", "Bot token from @BotFather (hidden)"),
-        ("HITL_ALLOWED_USERS", "Approver user IDs (numeric, comma-separated)"),
-        ("HITL_CHAT_ID", "Chat ID (optional, defaults to the lowest approver ID)"),
-    ]
-    if mode == "webhook":
-        fields.append(("HITL_PUBLIC_URL", "Public HTTPS webhook URL (optional)"))
+    changes = _prompt(mode, local, os.environ)
     try:
-        for key, label in fields:
-            if key in os.environ:
-                print(f"{key} comes from the environment. Change it there if needed.")
-                continue
-            prompt = label + (" [configured]" if local.get(key) else "") + ": "
-            if key == "TELEGRAM_BOT_TOKEN":
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", getpass.GetPassWarning)
-                    value = getpass.getpass(prompt)
-            else:
-                value = input(prompt)
-            value = value.strip()
-            if value:
-                if any(c in value for c in "\r\n\x00") or " #" in value:
-                    raise ConfigError(f"Invalid input for {key}.")
-                changes[key] = "" if value == "-" and key in ("HITL_CHAT_ID", "HITL_PUBLIC_URL") else value
         env = {**read_env_file(Path(".env")), **local, **changes, **os.environ}
         settings = Settings.from_env(env)
         settings.require_telegram()
@@ -89,3 +68,95 @@ def _save(path: Path, original: str, changes: dict[str, str]) -> None:
         os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
+
+
+def _prompt(mode, local, external, *, default_mode=None):
+    changes = {}
+    print("Open @BotFather and use /newbot if needed. Press Start in your bot's chat.")
+    print("Use your numeric Telegram user ID (available from @userinfobot).")
+    print("Enter keeps the current value. Type - to clear an optional value.")
+    fields = [
+        ("TELEGRAM_BOT_TOKEN", "Bot token from @BotFather (hidden)"),
+        ("HITL_ALLOWED_USERS", "Approver user IDs (numeric, comma-separated)"),
+        ("HITL_CHAT_ID", "Chat ID (optional, defaults to the lowest approver ID)"),
+    ]
+    if mode is None:
+        fields.append(("mode", f"Delivery mode (polling/webhook) [{default_mode}]"))
+    if mode == "webhook" or mode is None:
+        fields.append(("HITL_PUBLIC_URL", "Public HTTPS webhook URL (optional)"))
+    try:
+        for key, label in fields:
+            if key == "mode":
+                mode = input(label + ": ").strip().lower() or default_mode
+                if mode not in ("polling", "webhook"):
+                    raise ConfigError("Choose polling or webhook.")
+                changes[key] = mode
+                continue
+            if key == "HITL_PUBLIC_URL" and mode != "webhook":
+                continue
+            if key in external:
+                print(f"{key} comes from the environment. Change it there if needed.")
+                continue
+            prompt = label + (" [configured]" if local.get(key) else "") + ": "
+            if key == "TELEGRAM_BOT_TOKEN":
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    value = getpass.getpass(prompt)
+            else:
+                value = input(prompt)
+            value = value.strip()
+            if value:
+                if any(c in value for c in "\r\n\x00") or " #" in value:
+                    raise ConfigError(f"Invalid input for {key}.")
+                changes[key] = "" if value == "-" and key in ("HITL_CHAT_ID", "HITL_PUBLIC_URL") else value
+        return changes
+    except (EOFError, getpass.GetPassWarning):
+        raise ConfigError("Setup needs a terminal with hidden input. No changes saved.") from None
+
+
+def configure_bot(registry, name, mode=None, token_env=None):
+    """Validate a proposed registration before replacing the private registry."""
+    if mode == "local":
+        raise ConfigError("Interactive bot setup requires polling or webhook mode.")
+    if not sys.stdin.isatty():
+        raise ConfigError("Bot setup requires an interactive terminal.")
+    old = registry.profile(name) if name in registry.names else {}
+    default_mode = old.get("mode", "polling")
+    token_env = token_env or old.get("token_env")
+    local = {
+        "TELEGRAM_BOT_TOKEN": old.get("token", ""),
+        "HITL_ALLOWED_USERS": ",".join(map(str, old.get("allowed_users", []))),
+        "HITL_CHAT_ID": str(old.get("chat_id") or ""),
+        "HITL_PUBLIC_URL": old.get("public_url", ""),
+    }
+    if token_env and not os.environ.get(token_env):
+        raise ConfigError("Export the selected token environment variable first.")
+    external = {"TELEGRAM_BOT_TOKEN": os.environ[token_env]} if token_env else {}
+    print(f"Configuring {name}. Changes apply after restarting listeners.")
+    values = {**local, **_prompt(mode, local, external, default_mode=default_mode), **external}
+    mode = values.pop("mode", mode)
+    settings = Settings.from_env(values)
+    settings.require_telegram()
+    item = dict(bot_id=int(settings.bot_token.split(":")[0]), mode=mode,
+                allowed_users=sorted(settings.allowed_users), chat_id=settings.chat_id,
+                public_url=settings.public_url)
+    if token_env:
+        item["token_env"] = token_env
+    else:
+        item["token"] = settings.bot_token
+    candidate = registry.candidate(name, item)
+    report = doctor(candidate.settings(name), mode=mode)
+    for check in report.checks:
+        print(f"[{'ok' if check.ok else 'FAIL'}] {check.message}")
+    if not all(c.ok or c.name == "updates" for c in report.checks):
+        print("Checks failed. Registry unchanged.")
+        return report
+    if not report.ready:
+        print("Update registration needs attention. Saving will not switch Telegram modes.")
+    if not token_env:
+        print(f"The token will be saved in plaintext in your private {registry.path.name}.")
+    if input(f"Save {name} in the registry? [y/N] ").lower() not in ("y", "yes"):
+        raise ConfigError("Cancelled. Registry unchanged.")
+    registry.save(name, item)
+    print(f"Saved {name}.")
+    return report

@@ -46,10 +46,12 @@ def test_deny_press(gateway) -> None:
     assert not box["decision"].approved
 
 
-def test_timeout_is_a_deny(gateway, settings) -> None:
-    decision = gateway.ask("Nobody will answer", timeout=0.25)
+@pytest.mark.parametrize("options", [None, ["approve"], ["later", "skip"]])
+def test_timeout_has_no_selection(gateway, options) -> None:
+    decision = gateway.ask("Nobody will answer", options, timeout=0.05)
     assert decision.status is Status.EXPIRED
-    assert decision.option == "deny"
+    assert decision.option is None
+    assert not decision.approved
     assert decision.reason == "timeout"
     assert decision.request_id
     assert gateway.transport.closed  # the message was rewritten
@@ -197,3 +199,20 @@ def test_submit_is_idempotent(gateway) -> None:
     second = gateway.submit("Pay invoice", idempotency_key="inv-9", timeout=5)
     assert first.id == second.id
     assert len(gateway.transport.sent) == 1
+
+
+def test_async_aliases_start_the_listener(settings):
+    import asyncio
+    from unittest.mock import Mock
+    from hitlgate import AsyncClient, FakeTransport
+
+    async def check():
+        for method in ("request_approval", "ask_human"):
+            client = AsyncClient(settings, transport=FakeTransport())
+            client._client.start = Mock()
+            client._client.ask = Mock(return_value="decision")
+            assert await getattr(client, method)("Deploy?", timeout=.01) == "decision"
+            client._client.start.assert_called_once()
+            await client.stop()
+
+    asyncio.run(check())

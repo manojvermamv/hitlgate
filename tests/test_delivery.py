@@ -151,12 +151,13 @@ def test_lost_response_and_button_press_order(settings, sleep, answered_early):
 
 
 @pytest.mark.parametrize("kind", ["text", "number", "rating"])
-def test_telegram_opens_reply_for_typed_questions(settings, kind):
+@pytest.mark.parametrize("options", [None, []])
+def test_telegram_opens_reply_for_typed_questions(settings, kind, options):
     client = Mock()
     client.post.return_value = sent()
     gateway = Gateway(settings)
     gateway.transport = TelegramChannel(settings, gateway.store, api=BotApi(settings, client))
-    req = gateway.submit("Answer?", input_type=kind)
+    req = gateway.submit("Answer?", options=options, input_type=kind)
     payload = client.post.call_args.kwargs["json"]
     assert payload["reply_markup"] == {"force_reply": True}
     assert gateway.get(req.id).message_id == 42

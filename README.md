@@ -4,7 +4,7 @@
 
 ### Stop and ask a human. From any script, agent, or CI job.
 
-Self-hosted human-in-the-loop gateway. Telegram first. One SQLite file. No SaaS, no inbound port, no vendor lock-in.
+Self-hosted Telegram approvals for one bot or many. Each bot has its own SQLite file. Polling needs no inbound port.
 
 ![version](https://img.shields.io/badge/version-0.2.0-6f42c1)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white)
@@ -13,7 +13,7 @@ Self-hosted human-in-the-loop gateway. Telegram first. One SQLite file. No SaaS,
 ![Tests](https://img.shields.io/badge/tests-offline%20suite-2ea44f)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-[Why](#why-hitlgate) · [Install](#install) · [Quick start](#quick-start-python) · [Cheatsheet](#cheatsheet) · [Three doors](#three-doors) · [Security](#how-it-stays-safe) · [Docs](#documentation)
+[Why](#why-hitlgate) · [Install](#install) · [Quick start](#quick-start-python) · [Cheatsheet](#cheatsheet) · [Usage](#six-entry-points) · [Security](#how-it-stays-safe) · [Docs](#documentation)
 
 </div>
 
@@ -29,7 +29,7 @@ Most approval tools are either a web stack you have to host and expose, or a Saa
 from hitlgate import Client
 
 with Client() as hitl:
-    d = hitl.ask("Deploy api 2.18.0 to prod?", context={"diff": diff})
+    d = hitl.ask("Deploy api 2.18.0 to prod?", context={"build": 941})
     if not d.approved:
         raise SystemExit("not approved")
 ```
@@ -73,7 +73,7 @@ SQLite commits each decision with its hash-chained event. A masked JSONL log pro
 <td width="33%" valign="top">
 
 **⚡ One decision path**<br>
-Polling, webhook, Lambda, Vercel and ASGI all call the same pure `handle_update()`.
+Polling, webhook, Lambda, Vercel and ASGI all call the same `handle_update()`.
 
 </td>
 </tr>
@@ -82,7 +82,7 @@ Polling, webhook, Lambda, Vercel and ASGI all call the same pure `handle_update(
 > [!TIP]
 > - **Approvals, not chat:** use `ask()` for approve/deny and `ask_text()` for a typed reply.
 > - **Buttons are data:** popups, alerts, confirm-to-press, links and structured values live on `Option`.
-> - **Parallel jobs:** follow the [single-host setup and upgrade guide](docs/OPERATIONS.md). Telegram allows one `getUpdates` consumer per token.
+> - **Parallel jobs** share [one listener per token](docs/OPERATIONS.md). For [multiple bots](docs/OPERATIONS.md#multiple-bots), run `hitl bot add prod`, then `hitl --bot prod doctor`.
 
 > [!NOTE]
 > `hitlgate` is a library and CLI today. The REST API with `X-API-KEY`, signed receipts and network stores are Phase 2. MCP and agent adapters are Phase 3. See [Roadmap](#roadmap).
@@ -93,7 +93,7 @@ Polling, webhook, Lambda, Vercel and ASGI all call the same pure `handle_update(
 
 | What | Value |
 |---|---|
-| Doors | Python import, CLI, shell / CI |
+| Interfaces | Interactive setup, CLI, Python, shell / CI, webhooks, diagnostics |
 | Channel | Telegram Bot API (polling or signed webhook) |
 | Stores | SQLite (default), in-memory |
 | Decisions | Approve / deny, custom options, typed text, structured values |
@@ -101,7 +101,7 @@ Polling, webhook, Lambda, Vercel and ASGI all call the same pure `handle_update(
 | Tests | Offline tests, no token and no network |
 | License | MIT |
 
-- One process, one SQLite file, one bot token.
+- One polling listener per bot token. A single process can serve multiple bots.
 - Every button is signed and bound to one request.
 - Every press is checked against chat, assignee and allow-list.
 - Every terminal state is absorbing: a double tap or replayed webhook cannot decide twice.
@@ -113,7 +113,7 @@ Polling, webhook, Lambda, Vercel and ASGI all call the same pure `handle_update(
 **Requirements:** Python 3.11 or newer, a Telegram bot token from [@BotFather](https://t.me/BotFather), and your numeric Telegram id from [@userinfobot](https://t.me/userinfobot).
 
 ```bash
-git clone https://github.com/<you>/hitlgate.git
+git clone https://github.com/manojvermamv/hitlgate.git
 cd hitlgate
 python -m venv .venv
 ```
@@ -130,20 +130,9 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-Press **Start** in your bot’s Telegram chat, then run `hitl setup`. The wizard asks for your token and approver IDs, confirms before saving to `.env.local`, and checks the connection.
+Press **Start** in your bot’s Telegram chat. For a single bot, run `hitl setup` to save credentials to the ignored `.env.local` and check the connection. To configure several bots, start with [named profiles](docs/OPERATIONS.md#multiple-bots).
 
-For manual setup, copy `.env.sample` to `.env.local` and set `TELEGRAM_BOT_TOKEN` and `HITL_ALLOWED_USERS`.
-
-> [!IMPORTANT]
-> `.env` in this repository is a **placeholder file** committed on purpose, so a clone lists every setting it needs. Never put a real bot token in a tracked file: put real values in `.env.local` (git-ignored) or the environment. `scripts/check_secrets.py` runs from `.githooks/pre-commit` and refuses a commit that contains a live credential.
-
-Enable the guard once per clone:
-
-```bash
-git config core.hooksPath .githooks
-```
-
-Run `hitl doctor` to [check your setup](docs/OPERATIONS.md#diagnose-setup) without sending a message.
+For manual setup, copy `.env.sample` to `.env.local`, set `TELEGRAM_BOT_TOKEN` and `HITL_ALLOWED_USERS`, then run `hitl doctor`. Keep the tracked `.env` free of secrets. Enable the repository’s secret check with `git config core.hooksPath .githooks`.
 
 ---
 
@@ -184,7 +173,7 @@ with Client() as hitl:
     print(d.value)   # trimmed reply, up to 2000 characters
 ```
 
-Telegram opens the reply box automatically for text, number and rating questions without buttons using [ForceReply](https://core.telegram.org/bots/api#forcereply). If you dismiss it, choose **Reply** on the original question. Standalone messages are ignored. Questions with buttons keep their keyboard and require a manual **Reply** for typed answers.
+Telegram opens the reply box automatically for text, number and rating questions without buttons (including `options=[]`) using [ForceReply](https://core.telegram.org/bots/api#forcereply). If you dismiss it, choose **Reply** on the original question. Standalone messages are ignored. Questions with buttons keep their keyboard and require a manual **Reply** for typed answers.
 
 ### Build your own controls
 
@@ -219,7 +208,7 @@ with Client() as hitl:
 | Ask for approval | `hitl.ask("Deploy?")` | `hitl ask "Deploy?" --timeout 10m` |
 | Ask for text | `hitl.ask_text("Incident id?")` | `hitl ask "Incident id?" --text` |
 | Custom buttons | `hitl.ask(prompt, options=[...])` | `hitl ask prompt --option eu="EU" --option deny="Deny"` |
-| Structured choice | `Option("eu", "EU", value={"region": "eu-west-1"})` | JSON context: `--context deploy.json` |
+| Structured choice | `Option("eu", "EU", value={"region": "eu-west-1"})` | Python only |
 | Send without blocking | `hitl.submit(prompt)` | `hitl ask prompt --submit` |
 | Wait for a submitted request | `hitl.wait_for(request_id)` | `hitl wait <id> --timeout 10m` |
 | Inspect one request | `hitl.get(request_id)` | `hitl get <id> --json` |
@@ -232,7 +221,7 @@ with Client() as hitl:
 | Switch to webhook | `TelegramChannel.use_webhook(url)` | `hitl telegram mode webhook --url https://...` |
 | Show the bot identity | `BotApi.get_me()` | `hitl telegram info` |
 
-`request_approval(...)` and `ask_human(...)` are aliases for `ask(...)`, for call sites that read better that way.
+On `Client` and `AsyncClient`, `request_approval()` and `ask_human()` behave like `ask()`. All three async methods start polling on first use.
 
 The whole loop in one block:
 
@@ -261,40 +250,18 @@ Timeout and cancellation leave `d.approved` false. A stranger’s tap leaves the
 
 ---
 
-## Three doors
+## Six entry points
 
-### 1. Python
+| Task | Start here |
+|---|---|
+| Interactive setup | `hitl setup` for one bot or `hitl bot add prod` for a named profile |
+| CLI | `hitl --bot prod ask "Deploy?"` for a standalone request |
+| Python SDK | Pass `BotRegistry.load().settings("prod")` to [`Client` or `AsyncClient`](docs/OPERATIONS.md#multiple-bots) |
+| Shell / CI | Export `HITL_BOT=prod` and [submit and wait](docs/OPERATIONS.md#shared-jobs) when a listener is running |
+| Webhooks | [Deploy a receiver](docs/SERVERLESS.md#named-webhook-profiles) for each webhook bot |
+| Diagnostics | `hitl doctor` for the selected bot or `hitl doctor --all --json` for the registry |
 
-```python
-from hitlgate import Client
-
-with Client() as hitl:
-    decision = hitl.ask("Ship to production?")
-```
-
-Use `AsyncClient` inside asyncio. The blocking work runs on a worker thread, so the event loop stays responsive.
-
-### 2. CLI
-
-```bash
-hitl ask "Deploy to staging?" --timeout 10m --json
-hitl pending
-hitl get a31de161fbb4
-hitl cancel a31de161fbb4
-```
-
-Every command uses the same core as the Python API. Read-only commands work even with a half-filled `.env`.
-
-### 3. Shell / CI
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-hitl ask "Deploy ${TAG} to production?" --timeout 15m || exit $?
-
-kubectl set image deployment/api api="registry/api:${TAG}"
-```
+Run `hitl bot list` to inspect local profiles and `hitl serve --all` to start their polling listeners. Each bot uses the same approval engine with its own approvers, database and audit log.
 
 **`hitl ask` exit codes**
 
@@ -307,7 +274,7 @@ kubectl set image deployment/api api="registry/api:${TAG}"
 | `4` | Request expired or local wait ended |
 | `5` | Cancelled |
 
-Gate CI only with button-based approvals. A local wait can exit 4 while the request remains open.
+**For CI, use a button approval.** With `--submit`, exit 0 only returns a request ID. Require `hitl wait` to succeed before acting. A short wait can exit 4 while the request remains open.
 
 ### If Telegram delivery is uncertain
 
@@ -325,7 +292,7 @@ Python callers can catch `DeliveryUncertain`, a subclass of `ChannelError`. For 
 |---|---|
 | `request_id` | The request this answers; use it with `record_outcome` or `get` |
 | `status` | `resolved`, `expired`, `cancelled` or `open` after a local wait ends |
-| `option` / `label` | Which button, and its text |
+| `option` / `label` | Selected button and its text. Both are `None` on expiry. |
 | `actor_id` / `actor_name` | Who pressed it, from Telegram |
 | `at` | Epoch seconds |
 | `reason` | `timeout`, `cancelled`, … |
@@ -335,7 +302,7 @@ Python callers can catch `DeliveryUncertain`, a subclass of `ChannelError`. For 
 A button is an `Option`:
 
 - **`popup`** is shown after the press. **`alert=True`** shows a modal instead of a toast.
-- **`confirm=True`** makes the same person press the same button twice within `HITL_CONFIRM_WINDOW` seconds (default 120). The first press only says “press again”; the request remains open.
+- **`confirm=True`** makes the same person press the same button twice within `HITL_CONFIRM_WINDOW` seconds (default 120). Replaying the first Telegram update cannot confirm the action.
 - **`url`** renders a link button. It never produces a callback, so it cannot decide anything.
 - **`value`** travels back in `Decision.value`; use it for structured choices.
 - **`details_url`** adds an optional link to the prompt.
@@ -356,47 +323,11 @@ Long text is chunked to the channel's limit; link buttons attach to the final ch
 
 ## Polling or webhook
 
-Long polling is the default and needs no inbound port:
+In polling mode, standalone `hitl ask` and `Client()` start polling automatically. For parallel jobs, run [one listener per token](docs/OPERATIONS.md#shared-jobs) and use `ask --submit` followed by `wait`.
 
-```bash
-hitl telegram mode polling
-hitl serve
-```
+For [webhook delivery](docs/SERVERLESS.md), deploy the HTTPS receiver before registration. `hitl serve` refuses to take over an active webhook. Switching modes affects every program using that token.
 
-The CLI can switch the bot's mode because Telegram allows **one** update consumer per token:
-
-```bash
-hitl telegram mode webhook \
-  --url https://bot.example.com/telegram/webhook
-
-uvicorn hitlgate.serverless.asgi:app --host 0.0.0.0 --port 8080
-```
-
-| Flag | Effect |
-|---|---|
-| `--url` | Webhook URL; must be `https://`. Falls back to `HITL_PUBLIC_URL`. |
-| `--secret` | `secret_token` sent to Telegram. Defaults to `HITL_WEBHOOK_SECRET`, derived from `HITL_SECRET`. The server must use the same value. |
-| `--drop-pending` | Discard updates queued while the bot was offline. |
-
-Webhook rules that are enforced, not documented-and-hoped:
-
-- `X-Telegram-Bot-Api-Secret-Token` is compared in constant time **before** the body is parsed. Missing → `401`, wrong → `403`.
-- `update_id` is claimed atomically, so a Telegram retry never decides twice.
-- The runner attempts to acknowledge valid callbacks, including replays, after the database commit.
-- Ignored and committed updates return `200`. Failed transactions return `503` for retry.
-- `https://` is required before `setWebhook` is called.
-- Callback acknowledgements and message edits can wait on Telegram. A failed edit leaves the recorded decision intact.
-
-Both modes feed one pure function:
-
-```python
-from hitlgate import handle_update
-
-result = handle_update(update, store=store, settings=settings)
-# result.press.toast / .replace_text / .changed
-```
-
-`handle_update` dedupes, parses and runs the state machine. It never performs I/O; the runner applies the result. Adapters for ASGI, AWS Lambda, Vercel and Cloudflare are in [docs/SERVERLESS.md](docs/SERVERLESS.md).
+Both runners call `handle_update()`. SQLite commits the update ID, decision and event together. Telegram feedback happens afterward, so a failed message edit cannot undo a decision.
 
 ---
 
@@ -430,25 +361,25 @@ Telegram is trusted for **identity**, never for **authority**.
 
 A press is accepted only if **all** of these hold, in this order:
 
-1. `callback_data` parses as `hg1:<token>:<index>:<hmac>` and the signature matches. A flipped index, swapped token or invented payload fails before any database read.
+1. `callback_data` parses as `hg1:<token>:<index>:<hmac>` and the signature matches. An invalid signature fails before request lookup.
 2. A request exists for `sha256(token)`.
 3. The request is still `open`; terminal states answer “Already resolved.”
-4. `now < expires_at`; otherwise it expires on the spot.
-5. The press comes from the chat the prompt was sent to.
-6. If the request is assigned, `actor_id` matches the assignee.
-7. `actor_id` is in `HITL_ALLOWED_USERS`.
+4. The chat matches the destination. Once Telegram's message ID is stored, the callback must match it too.
+5. If the request is assigned, the sender matches the assignee.
+6. The sender is on the selected bot’s approver list.
+7. The request has time remaining. An authorized press after the deadline expires the request.
 8. For `confirm=True`, the first eligible press only records `(actor, option, time)`; the same person must press again inside the window.
 
-Anything else is refused with a toast and logged (`not_allowed`, `wrong_chat`, `wrong_actor`). The waiter is **not** woken, so the prompt stays live for the right person.
+Unauthorized taps leave the request unchanged. Telegram edits are restricted to the stored prompt location.
 
 Other properties:
 
 - **One-time tokens.** 12 random URL-safe characters, stored only as SHA-256, consumed by a conditional update.
-- **Signed buttons.** The token is signed and capped at 64 bytes of callback data.
-- **No truncated approvals.** If the action does not fit the channel's text budget, only **Deny** is stored and offered. Oversized questions and prompts without a denial option fail before delivery.
+- **Signed buttons.** Each decision button carries a signed callback payload of at most 64 bytes.
+- **No truncated approvals.** If the action does not fit the channel's text budget, only the original `deny` button remains, including its confirmation settings. Oversized questions and prompts without a denial option fail before delivery.
 - **Masked logs.** Bot tokens and `sha256=<64 hex>` are redacted before a handler sees them; credential-shaped strings are masked in the audit log.
 - **Outbound traffic** is limited to the Bot API base URL (`HITL_API_BASE`, default `https://api.telegram.org`).
-- **Chat binding.** A request defaults to `HITL_CHAT_ID`, falling back to the lowest allow-listed user id. There is no “send anywhere” path.
+- **Chat binding.** A reply must match the request’s destination. The default is the configured chat or the lowest allowed user ID.
 
 ---
 
@@ -477,10 +408,6 @@ Set `HITL_REAL=1` on the agent example to use your real bot.
 ## Good to know
 
 - **Timeout means denial.** An unanswered prompt is closed as `expired` with `reason="timeout"`; `d.approved` is `False`. Branch on `approved`, not on whether a reply arrived.
-- **One consumer per bot token.** Two `getUpdates` loops on the same token get `409 Conflict` from Telegram. `use_polling()` deletes the webhook first, and `hitl telegram mode ...` flips the bot between modes for every process that shares the token.
-- **A mode switch lives on Telegram's side.** `hitl telegram mode webhook` calls `setWebhook`; the server you deploy must derive the same `secret_token`, or it answers `403` to every update.
-- **`.env` is a tracked template.** Keep placeholders there, put real values in `.env.local` (git-ignored) or the environment, and the `pre-commit` hook stops a token from being committed.
-- **The webhook secret is derived, not stored.** `HITL_WEBHOOK_SECRET` if set, else `sha256("hitlgate-webhook:" + HITL_SECRET)[:48]`. `--secret` overrides it for one CLI run only.
 - **Typed answers** are trimmed strings of up to 2000 characters. Numbers must be finite and ratings must be integers from 1 to 5. Validate application-specific constraints separately.
 - **Confirm needs the same person twice.** The first press of a `confirm=True` option records only `(actor, option, time)`; the second must land inside `HITL_CONFIRM_WINDOW` seconds (default 120).
 - **Serverless storage is the weak spot.** A Vercel `/tmp` SQLite file is per-instance and disappears between invocations, and Cloudflare's Python runtime has no `sqlite3`. A shared store is Phase 2; see [docs/SERVERLESS.md](docs/SERVERLESS.md) for what each host can honestly do.
@@ -491,44 +418,25 @@ Set `HITL_REAL=1` on the agent example to use your real bot.
 ## Run the tests
 
 ```bash
-pytest
+pip install -e ".[dev]"
+python -m pytest
 ```
 
-**Offline suite without a bot token**
-
-- state machine: every terminal state is absorbing;
-- tokens: randomness, HMAC round-trip, flipped index, swapped token, wrong secret, garbage;
-- store: idempotency per source, conditional decide, expiry, cancel, tamper detection in the event chain, concurrent double press;
-- memory store: same contract as SQLite, first-writer-wins claims;
-- delivery: pre-send retries, rate limits, lost responses, stale prompts and CLI error reporting;
-- gateway: approve, deny, timeout-is-deny, non-allow-listed user, assigned user, wrong chat, double press, press after expiry, cancel, idempotent retry, oversized → deny-only, a decision made by another process, empty allow-list;
-- typed decisions: text replies, popup/alert, confirm-to-press, option values, URL buttons, channel text budgets, chunking, media dispatch;
-- updated handler: recorded Telegram fixtures, forged callbacks, replay dedupe, typed replies, expiry, unknown users;
-- webhook: `401`/`403`/`400`, constant-time header check, HTTPS enforcement, ASGI routing and health;
-- config: placeholder token/allow-list fail with a clear message, list parsing, secret derivation, read-only CLI commands work with a half-filled `.env`;
-- render: chunk boundaries, 4096 limit, deny-only text;
-- audit: masking, clipping, unwritable path, log redaction;
-- CLI: durations, read-only commands, exit codes.
-
-Then do the manual pass once against a real bot:
-
-```bash
-python examples/manual_e2e.py
-```
-
-It walks through approve → timeout → double tap → stranger → typed reply, and tells you which one failed.
+The suite runs offline and covers decisions, retries, multi-bot isolation, webhook routing and CLI exit codes. For an optional live check, run `python examples/manual_e2e.py` with a dedicated test bot and no other listener.
 
 ---
 
 ## Configuration
 
-The CLI checks environment variables, then `.env.local`, then `.env`. Python reads the environment unless you explicitly load a file.
+For [named profiles](docs/OPERATIONS.md#registry-and-storage), `--bot NAME` overrides the exported `HITL_BOT`. Set `HITL_HOME` to choose a private registry and state directory. Named profiles ignore project env files.
+
+Without a profile, the CLI checks the environment, then `.env.local`, then `.env`. Python reads the environment unless you explicitly load a file. The following settings apply to this single-bot workflow.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | — | Bot token from `@BotFather` |
 | `HITL_ALLOWED_USERS` | — | Comma-separated numeric Telegram ids allowed to approve |
-| `HITL_CHAT_ID` | first allow-listed user | Where prompts are sent |
+| `HITL_CHAT_ID` | lowest allow-listed user ID | Where prompts are sent |
 | `HITL_DB` | `data/hitl.sqlite` | SQLite state |
 | `HITL_AUDIT_LOG` | `data/audit.jsonl` | Masked JSONL audit log |
 | `HITL_SECRET` | derived from the bot token | HMAC key for button callback data |
@@ -537,10 +445,10 @@ The CLI checks environment variables, then `.env.local`, then `.env`. Python rea
 | `HITL_WEBHOOK_SECRET` | derived from `HITL_SECRET` | Secret Telegram echoes in `X-Telegram-Bot-Api-Secret-Token` |
 | `HITL_PUBLIC_URL` | — | Default `https://` URL for `hitl telegram mode webhook` |
 | `HITL_POLL_TIMEOUT` | `25` | `getUpdates` long-poll seconds |
-| `HITL_API_BASE` | `https://api.telegram.org` | Bot API base URL |
+| `HITL_API_BASE` | `https://api.telegram.org` | Export in the process environment. Project env files cannot set the API destination. |
 | `HITL_LOG_LEVEL` | `info` | `debug`, `info`, `warning` |
 
-If `HITL_ALLOWED_USERS` is empty, `Gateway.ask` refuses to run: nobody could answer, so nothing is approvable. If `HITL_WEBHOOK_SECRET` is empty, the webhook rejects every request rather than accepting unsigned ones.
+An empty approver list blocks requests. A blank `HITL_WEBHOOK_SECRET` uses the derived secret.
 
 ---
 
@@ -554,11 +462,12 @@ hitlgate/
 │   ├── stores/          StoreProtocol, SQLite and memory backends
 │   ├── serverless/      ASGI, AWS Lambda, Vercel, Cloudflare adapters
 │   ├── sdk/             Client and AsyncClient
+│   ├── registry.py      named profiles and isolated storage paths
 │   ├── gateway.py       create → send → wait → decide
 │   └── cli.py           `hitl` command
 ├── examples/            offline demos and the manual E2E
 ├── tests/               offline suite, fake channel, recorded Telegram fixtures
-├── docs/SERVERLESS.md   deployment details and store caveats
+├── docs/                operations and webhook deployment
 ├── ARCHITECTURE.md      layers, state machine, concurrency, failure behaviour
 └── NOTICE.md            borrowed files, commits, licenses
 ```
@@ -569,6 +478,7 @@ hitlgate/
 
 | Document | Contents |
 |---|---|
+| [Operations](docs/OPERATIONS.md) | Setup, multiple bots, shared listeners, CI and recovery |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Layers, state machine, data model, concurrency, failure behaviour |
 | [docs/SERVERLESS.md](docs/SERVERLESS.md) | Polling vs webhook, mode switching, store caveats, ASGI/Lambda/Vercel/Cloudflare |
 | [NOTICE.md](NOTICE.md) | Borrowed files, exact commits, licenses, design references |
@@ -578,10 +488,10 @@ hitlgate/
 
 ## Roadmap
 
-**Phase 1 — shipped**
+**Available in this checkout**
 
 - Channel-agnostic core with `Channel` and `Store` protocols.
-- One pure `handle_update()` shared by polling and webhook runners.
+- Named profiles, interactive setup, diagnostics and shared polling listeners.
 - Signed, one-time buttons; typed decisions; confirm-to-press; popups and alerts.
 - SQLite and memory stores; hash-chained audit; CLI and Python SDK.
 - Serverless adapters and offline test suite.

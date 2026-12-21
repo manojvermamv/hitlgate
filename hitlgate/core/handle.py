@@ -92,6 +92,25 @@ def handle_press(
             return _result(request, f"Already recorded #{request.id} · {summary}"[:190], alert=True)
         return _result(request, f"Already {request.status.value}.", alert=True)
 
+    if request.chat_id is not None and event.chat_id != request.chat_id:
+        if audit:
+            audit.write(request.id, "wrong_chat", actor_id=event.actor_id, chat_id=event.chat_id)
+        return _result(request, "This request was sent to another chat.", alert=True)
+
+    if (request.message_id is not None and event.message_id is not None
+            and event.message_id != request.message_id):
+        return _result(request, "This button belongs to a different message.", alert=True)
+
+    if request.actor_id is not None and event.actor_id != request.actor_id:
+        if audit:
+            audit.write(request.id, "wrong_actor", actor_id=event.actor_id)
+        return _result(request, "This request is assigned to someone else.", alert=True)
+
+    if event.actor_id is None or event.actor_id not in settings.allowed_users:
+        if audit:
+            audit.write(request.id, "not_allowed", actor_id=event.actor_id)
+        return _result(request, "You are not allowed to answer this.", alert=True)
+
     if now >= request.expires_at:
         expired = Decision(
             status=Status.EXPIRED, at=now, reason="timeout", request_id=request.id
@@ -114,21 +133,6 @@ def handle_press(
             alert=True,
             changed=True,
         )
-
-    if request.chat_id is not None and event.chat_id != request.chat_id:
-        if audit:
-            audit.write(request.id, "wrong_chat", actor_id=event.actor_id, chat_id=event.chat_id)
-        return _result(request, "This request was sent to another chat.", alert=True)
-
-    if request.actor_id is not None and event.actor_id != request.actor_id:
-        if audit:
-            audit.write(request.id, "wrong_actor", actor_id=event.actor_id)
-        return _result(request, "This request is assigned to someone else.", alert=True)
-
-    if event.actor_id is None or event.actor_id not in settings.allowed_users:
-        if audit:
-            audit.write(request.id, "not_allowed", actor_id=event.actor_id)
-        return _result(request, "You are not allowed to answer this.", alert=True)
 
     if not 0 <= event.index < len(request.options):
         return _result(request, "Unknown option.", alert=True)

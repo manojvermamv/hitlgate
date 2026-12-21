@@ -134,3 +134,59 @@ def test_asgi_health_and_404(channel, settings) -> None:
     assert status == 200
     status, _ = _call(app, method="GET", path="/nope", headers={}, body=b"")
     assert status == 404
+
+
+def test_module_entrypoint_is_asgi3(webhook, monkeypatch):
+    import inspect
+    from hitlgate.serverless import asgi
+    monkeypatch.setattr(asgi, "_app", App(webhook))
+    assert inspect.iscoroutinefunction(asgi.app)
+    assert _call(asgi.app, method="GET", path="/health", headers={}, body=b"")[0] == 200
+
+
+def test_body_limit_rejects_instead_of_truncating(webhook, settings, monkeypatch):
+    from hitlgate.serverless import asgi, vercel
+    headers = {SECRET_HEADER: settings.webhook_secret}
+    body = b"{}" + b" " * asgi.MAX_BODY
+    monkeypatch.setattr(vercel, "_webhook", webhook)
+    assert _call(App(webhook), method="POST", path=WEBHOOK_PATH, headers=headers, body=body)[0] == 413
+    assert vercel.handle("POST", headers, body)[0] == 413
+
+
+@pytest.mark.parametrize("length,auth,code", [("1", False, 401), ("bad", True, 400),
+                                               ("-1", True, 400), ("1000001", True, 413)])
+def test_vercel_checks_before_read(webhook, settings, monkeypatch, length, auth, code):
+    from unittest.mock import Mock
+    from hitlgate.serverless import vercel
+    monkeypatch.setattr(vercel, "_webhook", webhook)
+    handler = Mock(path=WEBHOOK_PATH, headers={"content-length": length})
+    if auth:
+        handler.headers[SECRET_HEADER] = settings.webhook_secret
+    vercel.Handler.do_POST(handler)
+    handler.rfile.read.assert_not_called()
+    assert handler._send.call_args.args[0] == code
+
+
+def test_asgi_chunk_limit(webhook, monkeypatch):
+    from unittest.mock import AsyncMock
+    from hitlgate.serverless import asgi
+    monkeypatch.setattr(asgi, "MAX_BODY", 4)
+    receive = AsyncMock(side_effect=[
+        {"type": "http.request", "body": b"{}", "more_body": True},
+        {"type": "http.request", "body": b"   ", "more_body": True},
+    ])
+    assert asyncio.run(asgi._read_body(receive)) is None
+    assert receive.await_count == 2
+
+
+@pytest.mark.parametrize("body, expected", [(b'{"update_id":1}', 200), (b"{}", 400)])
+def test_vercel_authenticated_body(webhook, settings, monkeypatch, body, expected):
+    from unittest.mock import Mock
+    from hitlgate.serverless import vercel
+    monkeypatch.setattr(vercel, "_webhook", webhook)
+    headers = {"Content-Length": str(len(body)), SECRET_HEADER: settings.webhook_secret}
+    handler = Mock(path=WEBHOOK_PATH, headers=headers)
+    handler.rfile.read.return_value = body
+    vercel.Handler.do_POST(handler)
+    handler.rfile.read.assert_called_once_with(len(body))
+    assert handler._send.call_args.args[0] == expected

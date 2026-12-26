@@ -213,6 +213,10 @@ class Client:
     def get(self, request_id: str) -> Request | None:
         return self.gateway.get(request_id)
 
+    def files_unchanged(self, request_id: str) -> bool:
+        """Whether the files shown for this request still have the same contents."""
+        return self.gateway.files_unchanged(request_id)
+
     def pending(self, source: str | None = None) -> list[Request]:
         return self.gateway.pending(source)
 
@@ -303,6 +307,9 @@ class AsyncClient:
 
     async def submit(self, prompt: str, options: Any = None, **kwargs: Any) -> Request:
         return await asyncio.to_thread(self._client.submit, prompt, options, **kwargs)
+
+    async def files_unchanged(self, request_id: str) -> bool:
+        return await asyncio.to_thread(self._client.files_unchanged, request_id)
 
     async def wait_for(self, request_id: str, timeout: float | None = None) -> Decision:
         return await asyncio.to_thread(self._client.wait_for, request_id, timeout)

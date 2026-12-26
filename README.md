@@ -172,6 +172,28 @@ with Client() as hitl:
 
 Telegram opens the reply box automatically for text, number and rating questions without buttons (including `options=[]`) using [ForceReply](https://core.telegram.org/bots/api#forcereply). If you dismiss it, choose **Reply** on the original question. Standalone messages are ignored. Questions with buttons keep their keyboard and require a manual **Reply** for typed answers.
 
+### Preview files before approving
+
+Pass `files` to let the approver watch the video or open the document first. Here an agent wants to post to YouTube with an account it already controls:
+
+```python
+from hitlgate import Client, require_approval
+
+with Client() as hitl:
+    @require_approval(hitl, "Publish “{title}” to YouTube?",
+                      files_from=lambda video, thumbnail, title: [video, thumbnail])
+    def publish(video, thumbnail, title):
+        ...  # your upload code
+
+    publish("final.mp4", "thumb.jpg", "Launch day")
+```
+
+The files arrive in the chat first. The prompt with **Approve** follows only after every file is delivered, and lists each name, size and SHA-256 prefix. If a file cannot be sent, nothing can be approved. MP4, GIF, MP3, M4A and common images show inline, and other types arrive as documents.
+
+The decorator and `hitl ask --file` stop if a file changed after approval. With `ask()` or `submit()`, check `hitl.files_unchanged(request_id)` just before using the file.
+
+Up to 10 local files of 50 MB each. For a larger video, send a small preview copy and link the original with `details_url`. The change check covers only the files you pass. File contents are uploaded to Telegram unmasked and stay in the chat after the decision.
+
 ### Build your own controls
 
 ```python
@@ -212,6 +234,7 @@ with Client() as hitl:
 | List open requests | `hitl.pending()` | `hitl pending --json` |
 | Cancel an open request | `hitl.cancel(request_id)` | `hitl cancel <id>` |
 | Send a plain message | `hitl.send_message("Build 941 is green.")` | `hitl send "Build 941 is green."` |
+| Show files before approval | `hitl.ask("Publish?", files=["final.mp4"])` | `hitl ask "Publish?" --file final.mp4` |
 | Send a screenshot or file | `hitl.send_photo("shot.png", "diff")` | — |
 | Verify the audit chain | `hitl.store.verify_chain()` | `hitl verify-chain` |
 | Switch to polling | `TelegramChannel.use_polling()` | `hitl telegram mode polling` |

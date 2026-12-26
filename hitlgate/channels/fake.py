@@ -16,7 +16,7 @@ from .base import Capabilities, Channel, Sent
 @dataclass
 class FakeChannel(Channel):
     name: str = "fake"
-    capabilities: Capabilities = field(default_factory=Capabilities)
+    capabilities: Capabilities = field(default_factory=lambda: Capabilities(max_file_size=50_000_000))
     on_press: Any = None
     on_text: Any = None
     store: StoreProtocol | None = None

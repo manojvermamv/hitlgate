@@ -8,6 +8,7 @@ replies go to ``on_text``.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -18,12 +19,13 @@ from ...core.handle import (
     press_handler,
     text_handler,
 )
-from ...core.models import Decision, Option, Request
+from ...core.models import Decision, Option, Request, Status
 from ...core.render import chunk
+from ...core.sanitize import sanitize_value
 from ...core.store import Store, StoreProtocol
 from ...core.tokens import token_hash
 from ..base import Capabilities, ChannelError
-from .api import BotApi
+from .api import UPLOAD_LIMIT, BotApi
 from .parse import callback_id as _callback_id
 from .parse import message_location, parse_event, telegram_update_id
 from .render import build_keyboard, close_body, link_keyboard
@@ -35,6 +37,7 @@ TELEGRAM_CAPABILITIES = Capabilities(
     can_edit_message=True,
     supports_text_reply=True,
     supports_url_buttons=True,
+    max_file_size=UPLOAD_LIMIT,
 )
 
 
@@ -72,6 +75,18 @@ class TelegramChannel:
         keyboard = build_keyboard(
             request, self.settings.secret, token, can_approve, self.capabilities
         )
+        # Files go first: Approve must not exist until every file has been delivered.
+        for number, file in enumerate(request.files, 1):
+            try:
+                data = file.read()
+            except ValueError as exc:
+                raise ChannelError(str(exc)) from exc
+            self.api.send_file(int(chat_id), file.name, data, caption=sanitize_value(
+                f"File {number} of {len(request.files)} for #{request.id}\n{file.name}"))
+        if request.files:
+            current = self.store.get(request.id)
+            if current is None or current.status is not Status.OPEN or time.time() >= current.expires_at:
+                raise ChannelError("request closed before its files were delivered")
         if request.expects_text and not keyboard:
             message_id = self.api.send_message(int(chat_id), text, force_reply=True)
         else:

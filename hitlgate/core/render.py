@@ -32,6 +32,10 @@ def render(request: Request) -> str:
     if request.details_url:
         parts.append("")
         parts.append(f"Details: {sanitize_value(request.details_url)}")
+    if request.files:
+        parts.append("")
+        parts.append("Files sent above:")
+        parts.extend(f"{n}. {sanitize_value(f.label)}" for n, f in enumerate(request.files, 1))
     if request.expects_text:
         parts.append("")
         hint = {"rating": "a whole number from 1 to 5", "number": "a finite number"}

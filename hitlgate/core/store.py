@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from . import state
+from .files import FileRef
 from .jcs import canonical_bytes
 from .models import Action, Decision, Kind, Option, Request, Status
 
@@ -56,7 +57,8 @@ CREATE TABLE IF NOT EXISTS requests (
     confirm_at REAL,
     confirm_by INTEGER,
     confirm_option TEXT,
-    details_url TEXT
+    details_url TEXT,
+    files TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_requests_token
     ON requests(token_hash) WHERE token_hash IS NOT NULL;
@@ -93,6 +95,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "confirm_by": "INTEGER",
     "confirm_option": "TEXT",
     "details_url": "TEXT",
+    "files": "TEXT",
 }
 
 
@@ -308,8 +311,8 @@ class Store:
                     """INSERT INTO requests (id, kind, prompt, options, context, source,
                        chat_id, actor_id, status, version, fingerprint, token_hash,
                        idempotency_key, created_at, expires_at, message_id,
-                       input_type, details_url)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       input_type, details_url, files)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         request.id,
                         request.kind.value,
@@ -329,6 +332,7 @@ class Store:
                         request.message_id,
                         request.input_type,
                         request.details_url,
+                        json.dumps([f.to_dict() for f in request.files]) if request.files else None,
                     ),
                 )
         except sqlite3.IntegrityError as exc:
@@ -340,7 +344,10 @@ class Store:
             if existing is None:
                 raise
             raise DuplicateRequest(existing) from exc
-        self._event(request.id, "created", None, {"status": request.status.value})
+        detail: dict[str, Any] = {"status": request.status.value}
+        if request.files:
+            detail["files"] = [f.sha256 for f in request.files]
+        self._event(request.id, "created", None, detail)
         return request
 
     def get(self, request_id: str) -> Request | None:
@@ -687,4 +694,5 @@ def _row_to_request(row: sqlite3.Row) -> Request:
         confirm_by=row["confirm_by"],
         confirm_option=row["confirm_option"],
         details_url=row["details_url"],
+        files=tuple(FileRef(**f) for f in json.loads(row["files"] or "[]")),
     )

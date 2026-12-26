@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .files import FileRef
+
 
 class Status(str, Enum):
     OPEN = "open"
@@ -148,6 +150,7 @@ class Request:
     confirm_by: int | None = None
     confirm_option: str | None = None
     details_url: str | None = None
+    files: tuple[FileRef, ...] = ()
 
     @property
     def default_option(self) -> str:
@@ -209,6 +212,7 @@ class Request:
             "input_type": self.input_type,
             "input_value": self.input_value,
             "details_url": self.details_url,
+            "files": [f.to_dict() for f in self.files],
         }
 
 

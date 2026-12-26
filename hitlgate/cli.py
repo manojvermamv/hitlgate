@@ -272,7 +272,7 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
             args.prompt, options, kind=Kind.QUESTION if input_type else Kind.APPROVAL,
             timeout=timeout, context=_read_context(args.context), source=args.source,
             idempotency_key=args.idem, chat_id=args.chat, input_type=input_type,
-            details_url=args.details_url,
+            details_url=args.details_url, files=args.file,
         )
         if args.submit:
             print(request.id)
@@ -280,7 +280,11 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
         if request.status is Status.OPEN:
             _waiting(request, args.bot)
             client.start()
-        return _report(client.wait_for(request.id, timeout), args)
+        decision = client.wait_for(request.id, timeout)
+        if decision.approved and not client.files_unchanged(request.id):
+            print("A file changed after it was approved. Do not use it; ask again.", file=sys.stderr)
+            return EXIT_ERROR
+        return _report(decision, args)
     finally:
         client.stop()
 
@@ -418,6 +422,8 @@ def _get(args: argparse.Namespace, store: Store) -> int:
     else:
         print(f"{request.id}  {request.status.value}  {request.kind.value}  {request.source}")
         print(f"prompt: {sanitize_value(request.prompt)}")
+        for file in request.files:
+            print(f"file: {sanitize_value(file.label)}")
         if request.status is Status.OPEN:
             print(f"expires {format_time(request.expires_at)}")
         if request.decision:
@@ -519,6 +525,8 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--input", choices=["text", "number", "rating"],
                      help="free-form input; the human replies to the message")
     ask.add_argument("--details-url", help="link shown with the prompt")
+    ask.add_argument("--file", action="append", metavar="PATH",
+                     help="repeatable; show a file before the prompt")
     ask.add_argument("--submit", action="store_true",
                      help="deliver without waiting; print the request id")
     ask.add_argument("--json", action="store_true")

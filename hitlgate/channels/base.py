@@ -29,6 +29,7 @@ class Capabilities:
     can_edit_message: bool = True
     supports_text_reply: bool = True
     supports_url_buttons: bool = True
+    max_file_size: int = 0  # Bytes. 0 means the channel cannot show files with a prompt.
 
 
 @runtime_checkable
@@ -37,7 +38,7 @@ class Channel(Protocol):
     capabilities: Capabilities
 
     def send(self, request: Request, token: str, text: str, can_approve: bool) -> None:
-        """Deliver the prompt with controls for ``request.options``."""
+        """Deliver ``request.files``, then the prompt with controls for ``request.options``."""
 
     def close(self, request: Request, decision: Decision, text: str) -> None:
         """Rewrite the delivered message now that it is decided."""

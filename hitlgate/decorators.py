@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import os
 import threading
 from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
@@ -40,11 +41,15 @@ def require_approval(
     timeout: float | None = None,
     source: str = "decorator",
     context_from: Callable[..., dict[str, Any]] | None = None,
+    files_from: Callable[..., Sequence[str | os.PathLike[str]]] | None = None,
 ) -> Callable[[F], F]:
     """Wait for approval before running a sync or async function.
 
     ``prompt`` may use ``{arg}`` style formatting from positional or keyword arguments.
     A missing field stops the call before an incomplete prompt can be sent.
+
+    ``files_from`` receives the call's arguments and returns the paths to show
+    before the prompt. The call stops if one of them changes after approval.
     """
 
     def decorator(func: F) -> F:
@@ -57,21 +62,28 @@ def require_approval(
                 if context_from
                 else {"function": func.__name__}
             )
-            return text, context
+            request: dict[str, Any] = {"timeout": timeout, "source": source, "context": context}
+            if files_from:
+                request["files"] = list(files_from(*args, **kwargs))
+            return text, request
 
-        def approve(text: str, context: dict[str, Any]) -> None:
-            decision = gateway.ask(text, options, timeout=timeout, source=source, context=context)
+        def check_files(decision: Decision, request: dict[str, Any]) -> None:
+            if request.get("files") and not gateway.files_unchanged(decision.request_id):
+                raise ValueError("a file changed after it was approved; ask again")
+
+        def approve(text: str, request: dict[str, Any]) -> None:
+            decision = gateway.ask(text, options, **request)
             if not decision.approved:
                 raise ApprovalDenied(decision)
+            check_files(decision, request)
 
         if inspect.iscoroutinefunction(func):
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                text, context = prepare(*args, **kwargs)
+                text, request = prepare(*args, **kwargs)
                 abandoned = threading.Event()
                 waiting = asyncio.create_task(asyncio.to_thread(
-                    gateway.ask, text, options, timeout=timeout, source=source,
-                    context=context, _cancel_event=abandoned,
+                    gateway.ask, text, options, **request, _cancel_event=abandoned,
                 ))
                 try:
                     decision = await asyncio.shield(waiting)
@@ -83,6 +95,7 @@ def require_approval(
                     raise
                 if not decision.approved:
                     raise ApprovalDenied(decision)
+                await asyncio.to_thread(check_files, decision, request)
                 return await func(*args, **kwargs)
 
             return async_wrapper  # type: ignore[return-value]

@@ -77,6 +77,7 @@ class TelegramChannel:
         )
         # Files go first: Approve must not exist until every file has been delivered.
         for number, file in enumerate(request.files, 1):
+            _stop_if_cancelled(request)
             try:
                 data = file.read()
             except ValueError as exc:
@@ -84,6 +85,7 @@ class TelegramChannel:
             self.api.send_file(int(chat_id), file.name, data, caption=sanitize_value(
                 f"File {number} of {len(request.files)} for #{request.id}\n{file.name}"))
         if request.files:
+            _stop_if_cancelled(request)
             current = self.store.get(request.id)
             if current is None or current.status is not Status.OPEN or time.time() >= current.expires_at:
                 raise ChannelError("request closed before its files were delivered")
@@ -264,6 +266,11 @@ class TelegramChannel:
 
     def close_api(self) -> None:
         self.api.close()
+
+
+def _stop_if_cancelled(request: Request) -> None:
+    if request.cancel_event is not None and request.cancel_event.is_set():
+        raise ChannelError("the caller cancelled while files were being sent")
 
 
 def _flatten_buttons(

@@ -127,6 +127,7 @@ class Gateway:
             details_url=details_url,
             files=files,
             wait=True,
+            cancel_event=_cancel_event,
         )
         if waiter is None:  # an idempotent retry joined an existing request
             return self._join(request, timeout)
@@ -212,6 +213,7 @@ class Gateway:
         details_url: str | None,
         files: Sequence[str | os.PathLike[str]] | None,
         wait: bool,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[Request, threading.Event | None, float]:
         if not prompt.strip():
             raise ValueError("prompt must not be empty")
@@ -314,6 +316,7 @@ class Gateway:
             **shown,
         )
         try:
+            request.cancel_event = cancel_event
             self.transport.send(request, token, text, can_approve)
         except Exception as exc:
             if waiter is not None:

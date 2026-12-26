@@ -190,7 +190,7 @@ with Client() as hitl:
 
 The files arrive in the chat first. The prompt with **Approve** follows only after every file is delivered, and lists each name, size and SHA-256 prefix. If a file cannot be sent, nothing can be approved. MP4, GIF, MP3, M4A and common images show inline, and other types arrive as documents.
 
-The decorator and `hitl ask --file` stop if a file changed after approval. With `ask()` or `submit()`, check `hitl.files_unchanged(request_id)` just before using the file.
+The decorator, `hitl ask --file` and `hitl wait` stop if a file changed after approval. With `ask()` or `submit()`, check `hitl.files_unchanged(request_id)` just before using the file.
 
 Up to 10 local files of 50 MB each. For a larger video, send a small preview copy and link the original with `details_url`. The change check covers only the files you pass. File contents are uploaded to Telegram unmasked and stay in the chat after the decision.
 

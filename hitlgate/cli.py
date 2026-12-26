@@ -281,10 +281,7 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
             _waiting(request, args.bot)
             client.start()
         decision = client.wait_for(request.id, timeout)
-        if decision.approved and not client.files_unchanged(request.id):
-            print("A file changed after it was approved. Do not use it; ask again.", file=sys.stderr)
-            return EXIT_ERROR
-        return _report(decision, args)
+        return _report_checked(client, request.id, decision, args)
     finally:
         client.stop()
 
@@ -384,6 +381,14 @@ def _serve(args: argparse.Namespace) -> int:
     return EXIT_ERROR if failed else EXIT_OK
 
 
+def _report_checked(source, request_id: str, decision, args: argparse.Namespace) -> int:
+    """Never report success for a file that differs from the one the approver saw."""
+    if decision.approved and not source.files_unchanged(request_id):
+        print("An approved file is missing or has changed. Do not use it; ask again.", file=sys.stderr)
+        return EXIT_ERROR
+    return _report(decision, args)
+
+
 def _report(decision, args: argparse.Namespace) -> int:
     if decision.status is Status.OPEN:
         print(f"Wait ended. Request still open. Check with {_command(args.bot)} get {decision.request_id}",
@@ -443,7 +448,7 @@ def _wait_cmd(args: argparse.Namespace, db: Path, audit: Path) -> int:
     if request and request.status is Status.OPEN:
         _waiting(request, args.bot)
     decision = gateway.wait_for(args.request_id, timeout)
-    return _report(decision, args)
+    return _report_checked(gateway, args.request_id, decision, args)
 
 
 def _cancel(args: argparse.Namespace, db: Path, audit: Path) -> int:

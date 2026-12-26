@@ -151,6 +151,8 @@ class Request:
     confirm_option: str | None = None
     details_url: str | None = None
     files: tuple[FileRef, ...] = ()
+    # Set only while the caller is sending; never stored.
+    cancel_event: Any = field(default=None, repr=False, compare=False)
 
     @property
     def default_option(self) -> str:

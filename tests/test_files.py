@@ -203,7 +203,7 @@ def test_cli_file_changed_after_approval_exits_nonzero(settings, video, capsys):
             client.files_unchanged.return_value = unchanged
             assert _ask(args, settings) == code
         assert client.submit.call_args.kwargs["files"] == [str(video)]
-    assert "changed after it was approved" in capsys.readouterr().err
+    assert "missing or has changed" in capsys.readouterr().err
 
 
 def test_old_database_gains_the_files_column(settings, gateway):
@@ -217,3 +217,49 @@ def test_disguised_file_name_is_neutralised(fake, tmp_path):
     path = tmp_path / "report\u202efdp.exe"
     path.write_bytes(b"x")
     assert fake.submit("Open?", files=[path]).files[0].name == "report_fdp.exe"
+
+
+def test_wait_command_rejects_a_changed_file(fake, settings, video, capsys):
+    from hitlgate.cli import main
+
+    paths = ["--db", str(settings.db_path), "--audit-log", str(settings.audit_path)]
+    request = fake.submit("Publish?", files=[video])
+    fake.transport.press("approve")
+    assert main([*paths, "wait", request.id]) == 0
+    video.write_bytes(b"other bytes")
+    assert main([*paths, "wait", request.id]) == 1
+    assert "missing or has changed" in capsys.readouterr().err
+
+    denied = fake.submit("Publish?", files=[video])
+    fake.transport.press("deny")
+    video.unlink()
+    assert main([*paths, "wait", denied.id]) == 3
+
+
+def test_cancelling_during_upload_sends_no_prompt(telegram, video):
+    import threading
+
+    uploading, finish = threading.Event(), threading.Event()
+    uploads = []
+
+    def slow(*args, **kwargs):
+        uploads.append(1)
+        uploading.set()
+        assert finish.wait(5)
+
+    @require_approval(telegram, "Publish?", files_from=lambda: [video, video])
+    async def publish():
+        raise AssertionError("must not run")
+
+    async def run():
+        task = asyncio.create_task(publish())
+        assert await asyncio.to_thread(uploading.wait, 5)
+        task.cancel()
+        asyncio.get_running_loop().call_later(0.05, finish.set)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with patch.object(telegram.transport.api, "send_file", slow):
+        asyncio.run(run())
+    assert len(uploads) == 1  # the second file is skipped too
+    assert not telegram.transport.api.messages and not telegram.pending()

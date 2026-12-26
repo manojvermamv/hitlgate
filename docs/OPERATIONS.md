@@ -141,6 +141,14 @@ If a send times out after transmission, Telegram may already have displayed it. 
 
 For messages, photos and documents the client retries connection setup and pool failures, with at most three attempts total. A Telegram 429 can also be retried after the requested delay. Delays above 30 seconds are reported to the caller without an early retry. Read and write failures after a possible send stop immediately. This trades occasional manual recovery for fewer duplicate prompts.
 
+## Upgrade to 0.4.0
+
+- Requests can show files before **Approve**: `files=[...]` in Python, `files_from` on `@require_approval` and `hitl ask --file PATH`. See [Preview files before approving](../README.md#preview-files-before-approving).
+- Upload time counts toward the approval timeout. Allow several minutes for files near the 50 MB limit. If the request closes during the upload, no prompt is sent.
+- After approval, `hitl ask` and `hitl wait` exit 1 if a file is missing or differs from the preview. Run `hitl wait` where the original file paths are available. In Python, check `files_unchanged(request_id)` before using a file from `ask()` or `submit()`.
+- Existing databases gain a `files` column on first use. Custom channels reject files until they set `max_file_size` in their capabilities and deliver `request.files` before the prompt.
+- Telegram receives the files unmasked and keeps them in the chat. Delete them there if needed.
+
 ## Upgrade to 0.3.3
 
 - For persistent Python listeners, set `long_poll=True` on `Client` or `AsyncClient` to retain the configured polling interval. The default one-second poll improves shutdown latency but increases idle polling. Network retries may still delay shutdown. `hitl serve` keeps long polling.

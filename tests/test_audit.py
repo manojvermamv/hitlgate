@@ -132,3 +132,72 @@ def test_secret_masking_handles_nested_values_and_short_credentials():
         assert "private" not in masked
         if "billing" in text:
             assert "billing" in masked
+
+
+def test_escaped_json_secrets_masked_without_hiding_the_command():
+    from hitlgate.core.sanitize import sanitize_value
+
+    for value in ("private", 'private \\\\\\"quoted\\\\\\" private', ""):
+        text = r'Run: curl -d "{\"api_key\": \"' + value + r'\", \"env\": \"prod\"}" https://api.prod'
+        assert sanitize_value(text) == (
+            r'Run: curl -d "{\"api_key\": \"***REDACTED***\", \"env\": \"prod\"}" https://api.prod')
+    assert "private" not in sanitize_value(r'"{\"password\": \"private and cut off')
+
+
+def test_unquoted_secret_values_keep_the_rest_of_the_prompt():
+    from hitlgate.core.sanitize import sanitize_value
+
+    for value in ("None", "$TOKEN", "123private", "Bearer private", "b'first private'", "'first private'", ""):
+        masked = sanitize_value("Apply {'token': " + value + ", 'target': 'billing'} and delete the database?")
+        assert masked == "Apply {'token': \"***REDACTED***\", 'target': 'billing'} and delete the database?"
+    assert "private" not in sanitize_value("{'token': 'first private")
+
+
+def test_http_port_and_email_path_stay_visible():
+    from hitlgate.core.sanitize import sanitize_value
+
+    for text in ("DELETE https://api.prod:8443/users/bob@example.com",
+                 "GET http://localhost:8080?user=bob@example.com"):
+        assert sanitize_value(text) == text
+    for password in ("private", "12345"):
+        assert sanitize_value(f"https://app:{password}@host/x") == "https://app:***REDACTED***@host/x"
+
+
+def test_escaped_json_preserves_the_field_after_trailing_backslashes():
+    import json
+    from hitlgate.core.sanitize import sanitize_value
+
+    def command(secret):
+        return "curl -d " + json.dumps(json.dumps({"password": secret, "target": "prod"}))
+
+    for secret in ("private\\", "private\\\\", 'first "private" last'):
+        assert sanitize_value(command(secret)) == command("***REDACTED***")
+
+
+def test_authorization_scheme_does_not_expose_quoted_or_multiple_words():
+    from hitlgate.core.sanitize import sanitize_value
+
+    for value in ('Bearer "first private"', "Basic 'private'", "first private"):
+        masked = sanitize_value('Apply {"authorization": ' + value + ', "target": "prod"}')
+        assert "private" not in masked
+        assert '"target": "prod"' in masked
+
+
+def test_url_with_password_and_email_path_keeps_the_target():
+    from hitlgate.core.sanitize import sanitize_value
+
+    text = "DELETE https://app:private@api.prod:8443/users/bob@example.com"
+    assert sanitize_value(text) == text.replace("private", "***REDACTED***")
+
+
+def test_escaped_payload_keeps_target_in_prompt_and_audit(gateway):
+    import json
+
+    payload = json.dumps(json.dumps({"api_key": "private value", "env": "prod"}))
+    target = "https://api.prod:8443/users/bob@example.com"
+    gateway.submit(f"Run curl -d {payload} {target}")
+    created = json.loads(gateway.audit.path.read_text().splitlines()[0])
+    for text in (gateway.transport.last().text, created["prompt"]):
+        assert "private" not in text
+        assert "***REDACTED***" in text
+        assert target in text

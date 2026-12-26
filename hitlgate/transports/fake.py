@@ -34,7 +34,7 @@ class FakeTransport(Transport):
     def send_text(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: object = None,
     ) -> None:
         self.texts.append(text)
@@ -53,7 +53,7 @@ class FakeTransport(Transport):
         self,
         option_id: str,
         actor_id: int = 111,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         actor_name: str = "tester",
         request_id: str | None = None,
     ) -> PressResult:

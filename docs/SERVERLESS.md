@@ -1,5 +1,7 @@
 # Serverless and webhook deployment
 
+This page is for Telegram. Slack uses an outgoing connection and needs no webhook. See the [Slack guide](SLACK.md).
+
 Polling is the default because it needs no public URL. A webhook exists for
 environments that cannot hold a long-lived `getUpdates` loop: containers behind a
 load balancer, AWS Lambda, Vercel, or any platform that already gives you HTTPS.

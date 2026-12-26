@@ -18,7 +18,7 @@ commit and licence.
   fingerprint an action so the same request canonicalises identically on every
   machine.
 - `core/sanitize.py` — adapted to mask credential assignments and preserve descriptive approval targets.
-- `core/logs.py` — only `TokenRedactingFilter` is copied. `setup_secure_logging`
+- `core/logs.py` — only `TokenRedactingFilter` is copied, extended to cover Slack tokens and one-time URLs. `setup_secure_logging`
   was rewritten into `install_redaction(...loggers)`, which attaches the filter
   to named loggers instead of reconfiguring the root logger behind the caller's
   back.

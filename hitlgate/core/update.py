@@ -33,7 +33,7 @@ class UpdateResult:
     duplicate: bool = False
     ignored: bool = False
     callback_id: str | None = None
-    chat_id: int | None = None
+    chat_id: int | str | None = None
     message_id: int | None = None
 
     @property

@@ -30,7 +30,7 @@ class Transport(Protocol):
     def send_text(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: object = None,
     ) -> None:
         """Plain message, chunked to fit. Link buttons are channel-specific."""

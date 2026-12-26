@@ -83,7 +83,7 @@ class Decision:
     status: Status
     option: str | None = None
     label: str | None = None
-    actor_id: int | None = None
+    actor_id: int | str | None = None
     actor_name: str | None = None
     at: float = 0.0
     reason: str | None = None
@@ -132,8 +132,8 @@ class Request:
     options: tuple[Option, ...]
     context: dict[str, Any] = field(default_factory=dict)
     source: str = "default"
-    chat_id: int | None = None
-    actor_id: int | None = None
+    chat_id: int | str | None = None
+    actor_id: int | str | None = None
     status: Status = Status.OPEN
     version: int = 1
     fingerprint: str = ""

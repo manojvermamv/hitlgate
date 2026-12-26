@@ -14,6 +14,7 @@ from .channels.base import (
     PressResult,
 )
 from .channels.fake import FakeChannel, FakeTransport
+from .channels.slack import SlackChannel
 from .channels.telegram import BotApi, TelegramChannel
 from .config import ConfigError, Settings, load_env_file
 from .core.models import Decision, Kind, Option, Request, Status
@@ -56,6 +57,7 @@ __all__ = [
     "SQLiteStore",
     "Settings",
     "Status",
+    "SlackChannel",
     "TelegramChannel",
     "UpdateResult",
     "__version__",

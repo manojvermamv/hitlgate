@@ -61,9 +61,12 @@ class Client:
                 raise
 
     def _default_transport(self) -> Transport:
-        from ..channels.telegram import TelegramChannel
+        if self.settings.channel == "slack":
+            from ..channels.slack import SlackChannel as DefaultChannel
+        else:
+            from ..channels.telegram import TelegramChannel as DefaultChannel
 
-        return TelegramChannel(
+        return DefaultChannel(
             self.settings,
             self.store,
             on_press=self.gateway.resolve,
@@ -168,7 +171,7 @@ class Client:
     def send_message(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._ensure_open()
@@ -178,7 +181,7 @@ class Client:
         self,
         photo: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._ensure_open()
@@ -188,7 +191,7 @@ class Client:
         self,
         document: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._ensure_open()
@@ -272,7 +275,7 @@ class AsyncClient:
     async def send_message(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         await asyncio.to_thread(self._client.send_message, text, chat_id, buttons)
@@ -281,7 +284,7 @@ class AsyncClient:
         self,
         photo: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         await asyncio.to_thread(self._client.send_photo, photo, caption, chat_id, buttons)
@@ -290,7 +293,7 @@ class AsyncClient:
         self,
         document: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         await asyncio.to_thread(

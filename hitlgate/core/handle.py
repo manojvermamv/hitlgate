@@ -48,9 +48,9 @@ class PressEvent:
 
     token: str
     index: int
-    actor_id: int | None
+    actor_id: int | str | None
     actor_name: str | None = None
-    chat_id: int | None = None
+    chat_id: int | str | None = None
     message_id: int | None = None
     callback_id: str | None = None
 
@@ -60,9 +60,9 @@ class TextEvent:
     """A typed reply to a prompt, already matched to its message."""
 
     text: str
-    actor_id: int | None
+    actor_id: int | str | None
     actor_name: str | None = None
-    chat_id: int | None = None
+    chat_id: int | str | None = None
     reply_to_message_id: int | None = None
     message_id: int | None = None
 
@@ -278,9 +278,9 @@ def press_handler(
     def on_press(
         token: str,
         index: int,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
-        chat_id: int | None,
+        chat_id: int | str | None,
     ) -> PressResult:
         return handle_press(
             PressEvent(token, index, actor_id, actor_name, chat_id), **kwargs
@@ -300,9 +300,9 @@ def text_handler(
         kwargs["clock"] = clock
 
     def on_text(
-        chat_id: int | None,
+        chat_id: int | str | None,
         reply_to_message_id: int | None,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         text: str,
     ) -> PressResult:

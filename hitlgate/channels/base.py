@@ -46,7 +46,7 @@ class Channel(Protocol):
     def send_text(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         """Plain message, chunked to fit, optionally with link buttons."""
@@ -67,7 +67,7 @@ class InteractiveChannel(Channel, Protocol):
         result: PressResult,
         *,
         callback_id: str | None = None,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         message_id: int | None = None,
     ) -> None:
         """Show the toast, rewrite the message, send the reply."""

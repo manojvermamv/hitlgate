@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import os
 import signal
 import sqlite3
@@ -158,7 +159,7 @@ def _preflight(args: argparse.Namespace) -> int:
     if args.command == "setup" or args.setup:
         if args.db or args.audit_log or getattr(args, "all", False):
             raise ConfigError("Interactive setup configures one bot at a time without path overrides.")
-        report = setup(mode=args.mode, bot=args.bot)
+        report = setup(mode=args.mode, bot=args.bot, channel=getattr(args, "channel", None))
         if args.bot is not None:
             return report.exit_code
     elif args.all:
@@ -231,6 +232,11 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _telegram(args, settings)
     if args.command == "serve":
         return _serve(args)
+    if args.command == "slack":
+        from .channels.slack.manifest import create_app_url, manifest
+        print(json.dumps(manifest(), indent=2))
+        print(f"Create the app: {create_app_url()}", file=sys.stderr)
+        return EXIT_OK
 
     # Everything below is local: no token, no allow-list, no network.
     db, audit = _paths(args)
@@ -249,7 +255,21 @@ def _dispatch(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
+def _chat(raw: str) -> int | str:
+    if re.fullmatch(r"-?\d+", raw):
+        return int(raw)
+    if re.fullmatch(r"[CDGUW][A-Z0-9]{5,}", raw):
+        return raw
+    raise argparse.ArgumentTypeError("use a numeric Telegram chat ID or a Slack ID such as C012AB3CD")
+
+
+def _check_chat(args: argparse.Namespace, settings: Settings) -> None:
+    if args.chat is not None and isinstance(args.chat, str) != (settings.channel == "slack"):
+        raise ConfigError(f"--chat does not match the configured channel ({settings.channel}).")
+
+
 def _send(args: argparse.Namespace, settings: Settings) -> int:
+    _check_chat(args, settings)
     client = Client(settings, start=False)
     try:
         client.send_message(args.text, args.chat)
@@ -261,6 +281,7 @@ def _send(args: argparse.Namespace, settings: Settings) -> int:
 
 def _ask(args: argparse.Namespace, settings: Settings) -> int:
     settings.require_allowlist()
+    _check_chat(args, settings)
     input_type = "text" if args.text else args.input
     options = Client.parse_options(args.option) if args.option else None
     timeout = parse_duration(args.timeout) if args.timeout else settings.default_timeout
@@ -512,10 +533,11 @@ def _parser() -> argparse.ArgumentParser:
     output.add_argument("--setup", action="store_true", help="run interactive setup first")
     wizard = sub.add_parser("setup", help="configure the selected bot interactively and run doctor")
     wizard.add_argument("--mode", choices=["polling", "webhook"])
+    wizard.add_argument("--channel", choices=["telegram", "slack"])
 
     send = sub.add_parser("send", help="send a plain message")
     send.add_argument("text")
-    send.add_argument("--chat", type=int)
+    send.add_argument("--chat", type=_chat, help="Telegram chat ID or Slack channel or member ID")
 
     ask = sub.add_parser("ask", help="ask and wait for a decision")
     ask.add_argument("prompt")
@@ -525,7 +547,7 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--context", help="path to a JSON or text block shown with the prompt")
     ask.add_argument("--source", default="cli")
     ask.add_argument("--idem", help="idempotency key: a retry reuses the first request")
-    ask.add_argument("--chat", type=int)
+    ask.add_argument("--chat", type=_chat, help="Telegram chat ID or Slack channel or member ID")
     ask.add_argument("--text", action="store_true", help="ask for a typed reply")
     ask.add_argument("--input", choices=["text", "number", "rating"],
                      help="free-form input; the human replies to the message")
@@ -558,6 +580,9 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--all", action="store_true", help="run all registered polling profiles")
     serve.add_argument("--drop-pending", action="store_true",
                        help="discard updates queued while the bot was offline")
+
+    slack = sub.add_parser("slack", help="print the Slack app manifest")
+    slack.add_argument("action", choices=["manifest"])
 
     telegram = sub.add_parser("telegram", help="inspect or switch the bot's mode")
     tg_sub = telegram.add_subparsers(dest="action", required=True)

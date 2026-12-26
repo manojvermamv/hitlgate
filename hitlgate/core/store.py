@@ -173,14 +173,14 @@ class StoreProtocol(Protocol):
 
     def find_by_idempotency(self, source: str, key: str) -> Request | None: ...
 
-    def find_by_message(self, chat_id: int | None, message_id: int) -> Request | None: ...
+    def find_by_message(self, chat_id: int | str | None, message_id: int) -> Request | None: ...
 
     def list_open(self, source: str | None = None) -> list[Request]: ...
 
-    def set_message_ref(self, request_id: str, chat_id: int, message_id: int) -> None: ...
+    def set_message_ref(self, request_id: str, chat_id: int | str, message_id: int) -> None: ...
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
+        self, request_id: str, actor_id: int | str, at: float, window: float, option_id: str
     ) -> bool: ...
 
     def decide(
@@ -188,7 +188,7 @@ class StoreProtocol(Protocol):
         request_id: str,
         option_id: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -199,7 +199,7 @@ class StoreProtocol(Protocol):
         request_id: str,
         text: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -370,7 +370,7 @@ class Store:
             ).fetchone()
         return _row_to_request(row) if row else None
 
-    def find_by_message(self, chat_id: int | None, message_id: int) -> Request | None:
+    def find_by_message(self, chat_id: int | str | None, message_id: int) -> Request | None:
         """The open text request whose prompt message this reply answers."""
         if chat_id is None:
             return None
@@ -393,7 +393,7 @@ class Store:
             rows = conn.execute(sql, args).fetchall()
         return [_row_to_request(row) for row in rows]
 
-    def set_message_ref(self, request_id: str, chat_id: int, message_id: int) -> None:
+    def set_message_ref(self, request_id: str, chat_id: int | str, message_id: int) -> None:
         with self._connection() as conn:
             conn.execute(
                 "UPDATE requests SET chat_id = ?, message_id = ? WHERE id = ?",
@@ -403,7 +403,7 @@ class Store:
     # -- transitions --------------------------------------------------------
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
+        self, request_id: str, actor_id: int | str, at: float, window: float, option_id: str
     ) -> bool:
         """Atomically claim the first of two presses.
 
@@ -427,7 +427,7 @@ class Store:
         request_id: str,
         option_id: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -476,7 +476,7 @@ class Store:
         request_id: str,
         text: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -596,7 +596,7 @@ class Store:
     # -- events -------------------------------------------------------------
 
     def _event(
-        self, request_id: str, event_type: str, actor_id: int | None, detail: dict[str, Any]
+        self, request_id: str, event_type: str, actor_id: int | str | None, detail: dict[str, Any]
     ) -> None:
         at = time.time()
         body = json.dumps(

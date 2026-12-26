@@ -103,8 +103,8 @@ class Gateway:
         context: dict[str, Any] | None = None,
         source: str = "default",
         idempotency_key: str | None = None,
-        chat_id: int | None = None,
-        actor_id: int | None = None,
+        chat_id: int | str | None = None,
+        actor_id: int | str | None = None,
         input_type: str | None = None,
         details_url: str | None = None,
         files: Sequence[str | os.PathLike[str]] | None = None,
@@ -154,8 +154,8 @@ class Gateway:
         context: dict[str, Any] | None = None,
         source: str = "default",
         idempotency_key: str | None = None,
-        chat_id: int | None = None,
-        actor_id: int | None = None,
+        chat_id: int | str | None = None,
+        actor_id: int | str | None = None,
         input_type: str | None = None,
         details_url: str | None = None,
         files: Sequence[str | os.PathLike[str]] | None = None,
@@ -207,8 +207,8 @@ class Gateway:
         context: dict[str, Any] | None,
         source: str,
         idempotency_key: str | None,
-        chat_id: int | None,
-        actor_id: int | None,
+        chat_id: int | str | None,
+        actor_id: int | str | None,
         input_type: str | None,
         details_url: str | None,
         files: Sequence[str | os.PathLike[str]] | None,
@@ -263,6 +263,10 @@ class Gateway:
             existing = self.store.find_by_idempotency(source, idempotency_key)
             if existing is not None:
                 return join_existing(existing)
+
+        resolve = getattr(self.transport, "resolve_chat", None)
+        if resolve is not None:  # For example a Slack member ID becomes a DM channel.
+            target = resolve(target)
 
         created = self.clock()
         request = Request(
@@ -338,8 +342,8 @@ class Gateway:
         context: dict[str, Any] | None = None,
         source: str = "default",
         idempotency_key: str | None = None,
-        chat_id: int | None = None,
-        actor_id: int | None = None,
+        chat_id: int | str | None = None,
+        actor_id: int | str | None = None,
         details_url: str | None = None,
         files: Sequence[str | os.PathLike[str]] | None = None,
     ) -> Decision:
@@ -362,9 +366,9 @@ class Gateway:
         self,
         token: str,
         index: int,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
-        chat_id: int | None,
+        chat_id: int | str | None,
     ) -> PressResult:
         """Called by a channel when a human presses a button. Never raises."""
         result = handle_press(
@@ -379,9 +383,9 @@ class Gateway:
 
     def resolve_text(
         self,
-        chat_id: int | None,
+        chat_id: int | str | None,
         reply_to_message_id: int | None,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         text: str,
     ) -> PressResult:
@@ -474,7 +478,7 @@ class Gateway:
     def send_message(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         if self.transport is None:
@@ -490,7 +494,7 @@ class Gateway:
         self,
         photo: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._send_media("send_photo", photo, caption, chat_id, buttons)
@@ -499,13 +503,13 @@ class Gateway:
         self,
         document: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._send_media("send_document", document, caption, chat_id, buttons)
 
     def _send_media(self, method: str, source: str, caption: str,
-                    chat_id: int | None, buttons: Any) -> None:
+                    chat_id: int | str | None, buttons: Any) -> None:
         if self.transport is None:
             raise RuntimeError("no transport attached")
         sender = getattr(self.transport, method, None)

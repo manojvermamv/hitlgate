@@ -14,6 +14,7 @@ from .channels.base import (
     PressResult,
 )
 from .channels.fake import FakeChannel, FakeTransport
+from .channels.slack import SlackChannel
 from .channels.telegram import BotApi, TelegramChannel
 from .config import ConfigError, Settings, load_env_file
 from .core.models import Decision, Kind, Option, Request, Status
@@ -27,7 +28,7 @@ from .sdk.client import AsyncClient, Client
 from .stores import MemoryStore, SQLiteStore, open_store
 from .update import handle_update
 
-__version__ = "0.3.4"
+__version__ = "0.4.0"
 
 __all__ = [
     "ApprovalDenied",
@@ -56,6 +57,7 @@ __all__ = [
     "SQLiteStore",
     "Settings",
     "Status",
+    "SlackChannel",
     "TelegramChannel",
     "UpdateResult",
     "__version__",

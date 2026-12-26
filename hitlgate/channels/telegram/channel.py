@@ -20,10 +20,11 @@ from ...core.handle import (
 )
 from ...core.models import Decision, Option, Request
 from ...core.render import chunk
+from ...core.sanitize import sanitize_value
 from ...core.store import Store, StoreProtocol
 from ...core.tokens import token_hash
-from ..base import Capabilities, ChannelError
-from .api import BotApi
+from ..base import Capabilities, ChannelError, check_upload
+from .api import UPLOAD_LIMIT, BotApi
 from .parse import callback_id as _callback_id
 from .parse import message_location, parse_event, telegram_update_id
 from .render import build_keyboard, close_body, link_keyboard
@@ -35,6 +36,7 @@ TELEGRAM_CAPABILITIES = Capabilities(
     can_edit_message=True,
     supports_text_reply=True,
     supports_url_buttons=True,
+    max_file_size=UPLOAD_LIMIT,
 )
 
 
@@ -53,7 +55,7 @@ class TelegramChannel:
         audit: AuditLog | None = None,
     ) -> None:
         settings.require_telegram()
-        if isinstance(store, Store) and not store.bind_bot(settings.bot_token.partition(":")[0]):
+        if isinstance(store, Store) and not store.bind_bot(settings.database_owner):
             raise ConfigError("Database belongs to a different Telegram bot. "
                               "Use a separate HITL_DB or a named profile.")
         self.settings = settings
@@ -72,6 +74,17 @@ class TelegramChannel:
         keyboard = build_keyboard(
             request, self.settings.secret, token, can_approve, self.capabilities
         )
+        # Files go first: Approve must not exist until every file has been delivered.
+        for number, file in enumerate(request.files, 1):
+            check_upload(self.store, request)
+            try:
+                data = file.read()
+            except ValueError as exc:
+                raise ChannelError(str(exc)) from exc
+            self.api.send_file(int(chat_id), file.name, data, caption=sanitize_value(
+                f"File {number} of {len(request.files)} for #{request.id}\n{file.name}"))
+        if request.files:
+            check_upload(self.store, request)
         if request.expects_text and not keyboard:
             message_id = self.api.send_message(int(chat_id), text, force_reply=True)
         else:

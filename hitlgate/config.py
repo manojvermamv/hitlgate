@@ -54,6 +54,27 @@ def _integer(key: str, value: str) -> int:
         raise ConfigError(f"{key} must be an integer.") from exc
 
 
+SLACK_BOT_TOKEN_RE = re.compile(r"xoxb-[A-Za-z0-9-]{20,}")
+SLACK_APP_TOKEN_RE = re.compile(r"xapp-[A-Za-z0-9-]{20,}")
+_SLACK_USER = re.compile(r"[UW][A-Z0-9]{5,}")
+_SLACK_CHAT = re.compile(r"[CDGUW][A-Z0-9]{5,}")
+CHANNELS = ("telegram", "slack")
+
+
+def _slack_users(raw: str) -> frozenset[str]:
+    ids = frozenset(part.strip() for part in raw.replace(";", ",").split(",") if part.strip())
+    if not all(_SLACK_USER.fullmatch(i) for i in ids):
+        raise ConfigError("HITL_ALLOWED_USERS must contain Slack member IDs such as U012AB3CD. "
+                          "Open a profile in Slack, choose the three dots, then Copy member ID.")
+    return ids
+
+
+def _slack_chat(raw: str) -> str:
+    if not _SLACK_CHAT.fullmatch(raw):
+        raise ConfigError("HITL_CHAT_ID must be a Slack channel or member ID such as C012AB3CD.")
+    return raw
+
+
 def _int_set(raw: str) -> frozenset[int]:
     ids: set[int] = set()
     for part in raw.replace(";", ",").split(","):
@@ -73,8 +94,8 @@ def _int_set(raw: str) -> frozenset[int]:
 @dataclass(frozen=True)
 class Settings:
     bot_token: str = field(default="", repr=False)
-    allowed_users: frozenset[int] = field(default_factory=frozenset)
-    chat_id: int | None = None
+    allowed_users: frozenset[int | str] = field(default_factory=frozenset)
+    chat_id: int | str | None = None
     db_path: Path = Path("data/hitl.sqlite")
     audit_path: Path = Path("data/audit.jsonl")
     secret: str = field(default="", repr=False)
@@ -87,6 +108,8 @@ class Settings:
     public_url: str = field(default="", repr=False)
     bot_name: str = ""
     bot_mode: str = ""
+    channel: str = "telegram"
+    app_token: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         # A webhook secret is always derived, so a missing value is never a mode
@@ -101,7 +124,12 @@ class Settings:
             from .registry import BotRegistry
             return BotRegistry.load().settings(os.environ["HITL_BOT"])
         e = os.environ if env is None else env
-        token = e.get("TELEGRAM_BOT_TOKEN", "").strip()
+        channel = e.get("HITL_CHANNEL", "").strip().lower() or "telegram"
+        if channel not in CHANNELS:
+            raise ConfigError("HITL_CHANNEL must be telegram or slack.")
+        slack = channel == "slack"
+        token = e.get("SLACK_BOT_TOKEN" if slack else "TELEGRAM_BOT_TOKEN", "").strip()
+        users_raw = e.get("HITL_ALLOWED_USERS", "")
         secret = e.get("HITL_SECRET", "").strip()
         if not secret and token:
             digest = hashlib.sha256(f"hitlgate:{token}".encode()).hexdigest()
@@ -121,8 +149,11 @@ class Settings:
             ) from exc
         return cls(
             bot_token=token,
-            allowed_users=_int_set(e.get("HITL_ALLOWED_USERS", "")),
-            chat_id=_integer("HITL_CHAT_ID", chat_raw) if chat_raw else None,
+            allowed_users=_slack_users(users_raw) if slack else _int_set(users_raw),
+            chat_id=None if not chat_raw else
+            _slack_chat(chat_raw) if slack else _integer("HITL_CHAT_ID", chat_raw),
+            channel=channel,
+            app_token=e.get("SLACK_APP_TOKEN", "").strip() if slack else "",
             db_path=Path(e.get("HITL_DB") or "data/hitl.sqlite"),
             audit_path=Path(e.get("HITL_AUDIT_LOG") or "data/audit.jsonl"),
             secret=secret,
@@ -137,7 +168,20 @@ class Settings:
 
     # -- validation ---------------------------------------------------------
 
+    def require_slack(self) -> None:
+        if self.channel != "slack":
+            raise ConfigError("Set HITL_CHANNEL=slack to use Slack.")
+        if not SLACK_BOT_TOKEN_RE.fullmatch(self.bot_token):
+            raise ConfigError("SLACK_BOT_TOKEN is missing or invalid. Use the Bot User OAuth Token (xoxb-...).")
+        if not SLACK_APP_TOKEN_RE.fullmatch(self.app_token):
+            raise ConfigError("SLACK_APP_TOKEN is missing or invalid. Use an app-level token (xapp-...) "
+                              "with the connections:write scope.")
+        if not self.secret:
+            raise ConfigError("HITL_SECRET could not be derived; set it explicitly.")
+
     def require_telegram(self) -> None:
+        if self.channel != "telegram":
+            raise ConfigError("This feature is for Telegram, but HITL_CHANNEL selects another channel.")
         if not self.bot_token:
             raise ConfigError(
                 "TELEGRAM_BOT_TOKEN is not set. Set it in the environment or .env.local for the CLI."
@@ -158,7 +202,14 @@ class Settings:
             )
 
     @property
-    def default_chat(self) -> int | None:
+    def database_owner(self) -> str:
+        if self.channel == "slack":
+            # Slack tokens are opaque. Bind offline without persisting the credential.
+            return "slack:" + hashlib.sha256(self.bot_token.encode()).hexdigest()
+        return self.bot_token.partition(":")[0]
+
+    @property
+    def default_chat(self) -> int | str | None:
         if self.chat_id is not None:
             return self.chat_id
         return next(iter(sorted(self.allowed_users)), None)

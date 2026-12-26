@@ -14,9 +14,11 @@ from .doctor import DoctorReport, doctor
 from .registry import BotRegistry
 
 
-def setup(*, mode: str | None = None, bot: str | None = None) -> DoctorReport:
+def setup(*, mode: str | None = None, bot: str | None = None, channel: str | None = None) -> DoctorReport:
     """Prompt on a terminal, save confirmed edits and return the preflight."""
     name = os.environ.get("HITL_BOT") if bot is None else bot
+    if channel == "slack" and (name is not None or mode == "webhook"):
+        raise ConfigError("Slack setup supports one app per directory, over Socket Mode.")
     if name is not None:
         return configure_bot(BotRegistry.load(), name, mode)
     mode = mode or "polling"
@@ -30,13 +32,23 @@ def setup(*, mode: str | None = None, bot: str | None = None) -> DoctorReport:
     original = path.read_text(encoding="utf-8") if path.exists() else ""
     local = read_env_file(path)
     print("Keep .env.local out of version control. Only run setup in a trusted directory.")
-    changes = _prompt(mode, local, os.environ)
+    defaults = read_env_file(Path(".env"))
+    exported = os.environ.get("HITL_CHANNEL", "").strip().lower()
+    if channel and exported and channel != exported:
+        raise ConfigError("Change the exported HITL_CHANNEL to match --channel first.")
+    channel = (channel or exported or local.get("HITL_CHANNEL") or defaults.get("HITL_CHANNEL") or "telegram").strip().lower()
+    if channel == "slack" and mode == "webhook":
+        raise ConfigError("Slack uses Socket Mode. Remove --mode webhook.")
+    changes = _prompt(mode, local, os.environ, channel=channel)
+    if (local.get("HITL_CHANNEL") or defaults.get("HITL_CHANNEL") or "telegram") != channel:
+        changes["HITL_CHANNEL"] = channel
     try:
-        env = {**read_env_file(Path(".env")), **local, **changes, **os.environ}
+        env = {**defaults, **local, **changes, **os.environ}
         settings = Settings.from_env(env)
-        settings.require_telegram()
+        slack = settings.channel == "slack"
+        settings.require_slack() if slack else settings.require_telegram()
         settings.require_allowlist()
-        if min(settings.allowed_users) <= 0 or settings.chat_id == 0:
+        if not slack and (min(settings.allowed_users) <= 0 or settings.chat_id == 0):
             raise ConfigError("Use positive user IDs and a nonzero chat ID.")
         if mode == "webhook" and settings.public_url and not settings.public_url.startswith("https://"):
             raise ConfigError("HITL_PUBLIC_URL must use HTTPS.")
@@ -70,16 +82,30 @@ def _save(path: Path, original: str, changes: dict[str, str]) -> None:
         Path(tmp.name).unlink(missing_ok=True)
 
 
-def _prompt(mode, local, external, *, default_mode=None):
+def _prompt(mode, local, external, *, default_mode=None, channel="telegram"):
     changes = {}
-    print("Open @BotFather and use /newbot if needed. Press Start in your bot's chat.")
-    print("Use your numeric Telegram user ID (available from @userinfobot).")
+    if channel == "slack":
+        from .channels.slack.manifest import create_app_url
+        print("Create the Slack app from this link, then install it to your workspace:")
+        print(create_app_url())
+        print("Basic Information > App-Level Tokens: generate one with the connections:write scope.")
+        print("Your member ID: open your Slack profile, choose the three dots, then Copy member ID.")
+    else:
+        print("Open @BotFather and use /newbot if needed. Press Start in your bot's chat.")
+        print("Use your numeric Telegram user ID (available from @userinfobot).")
     print("Enter keeps the current value. Type - to clear an optional value.")
     fields = [
         ("TELEGRAM_BOT_TOKEN", "Bot token from @BotFather (hidden)"),
         ("HITL_ALLOWED_USERS", "Approver user IDs (numeric, comma-separated)"),
         ("HITL_CHAT_ID", "Chat ID (optional, defaults to the lowest approver ID)"),
     ]
+    if channel == "slack":
+        fields = [
+            ("SLACK_BOT_TOKEN", "Bot User OAuth Token, xoxb-... (hidden)"),
+            ("SLACK_APP_TOKEN", "App-level token, xapp-... (hidden)"),
+            ("HITL_ALLOWED_USERS", "Approver member IDs (comma-separated)"),
+            ("HITL_CHAT_ID", "Channel ID (optional, defaults to a DM with the lowest sorted member ID)"),
+        ]
     if mode is None:
         fields.append(("mode", f"Delivery mode (polling/webhook) [{default_mode}]"))
     if mode == "webhook" or mode is None:
@@ -98,7 +124,7 @@ def _prompt(mode, local, external, *, default_mode=None):
                 print(f"{key} comes from the environment. Change it there if needed.")
                 continue
             prompt = label + (" [configured]" if local.get(key) else "") + ": "
-            if key == "TELEGRAM_BOT_TOKEN":
+            if key.endswith("_TOKEN"):
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", getpass.GetPassWarning)
                     value = getpass.getpass(prompt)

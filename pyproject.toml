@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hitlgate"
 dynamic = ["version"]
-description = "Self-hosted, transport-agnostic human-in-the-loop gateway with a Telegram adapter"
+description = "Self-hosted, transport-agnostic human-in-the-loop gateway for Telegram and Slack"
 readme = "docs/PYPI.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE.md"]
 authors = [{ name = "hitlgate" }]
-keywords = ["human-in-the-loop", "hitl", "telegram", "telegram-bot", "approval", "approvals", "ai-agents", "llm", "mcp", "ci-cd", "automation", "guardrails", "self-hosted", "sqlite"]
+keywords = ["human-in-the-loop", "hitl", "telegram", "telegram-bot", "slack", "approval", "approvals", "ai-agents", "llm", "mcp", "ci-cd", "automation", "guardrails", "self-hosted", "sqlite"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
@@ -38,7 +38,8 @@ Changelog = "https://github.com/manojvermamv/hitlgate/releases"
 
 [project.optional-dependencies]
 api = ["uvicorn>=0.29"]
-dev = ["pytest>=8"]
+slack = ["websockets>=15"]
+dev = ["pytest>=8", "websockets>=15"]
 
 [project.scripts]
 hitl = "hitlgate.cli:main"

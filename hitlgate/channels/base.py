@@ -11,12 +11,14 @@ gateway reads ``max_text_length`` before deciding whether a prompt is approvable
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from ..core.handle import PressResult
-from ..core.models import Decision, Option, Request
+from ..core.models import Decision, Option, Request, Status
+from ..core.store import StoreProtocol
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class Capabilities:
     can_edit_message: bool = True
     supports_text_reply: bool = True
     supports_url_buttons: bool = True
+    max_file_size: int = 0  # Bytes. 0 means the channel cannot show files with a prompt.
 
 
 @runtime_checkable
@@ -37,7 +40,7 @@ class Channel(Protocol):
     capabilities: Capabilities
 
     def send(self, request: Request, token: str, text: str, can_approve: bool) -> None:
-        """Deliver the prompt with controls for ``request.options``."""
+        """Deliver ``request.files``, then the prompt with controls for ``request.options``."""
 
     def close(self, request: Request, decision: Decision, text: str) -> None:
         """Rewrite the delivered message now that it is decided."""
@@ -45,7 +48,7 @@ class Channel(Protocol):
     def send_text(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         """Plain message, chunked to fit, optionally with link buttons."""
@@ -66,7 +69,7 @@ class InteractiveChannel(Channel, Protocol):
         result: PressResult,
         *,
         callback_id: str | None = None,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         message_id: int | None = None,
     ) -> None:
         """Show the toast, rewrite the message, send the reply."""
@@ -115,3 +118,12 @@ __all__ = [
     "Transport",
     "TransportError",
 ]
+
+
+def check_upload(store: StoreProtocol, request: Request) -> None:
+    """Check before each file and once more before showing the controls."""
+    if request.cancel_event is not None and request.cancel_event.is_set():
+        raise ChannelError("the caller cancelled while files were being sent")
+    current = store.get(request.id)
+    if current is None or current.status is not Status.OPEN or time.time() >= current.expires_at:
+        raise ChannelError("request closed before its files were delivered")

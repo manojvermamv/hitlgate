@@ -163,3 +163,11 @@ def test_httpx_log_does_not_expose_token(settings, caplog, monkeypatch):
 def test_sqlite_loop_is_reported(settings):
     settings.db_path.symlink_to(settings.db_path)
     assert doctor(settings).exit_code != 0
+
+
+def test_slack_setup_from_env_rejects_webhook_before_prompting(monkeypatch, capsys):
+    Path(".env").write_text("HITL_CHANNEL=slack\n")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    assert main(["setup", "--mode", "webhook"]) == 2
+    assert "Socket Mode" in capsys.readouterr().err
+    assert not Path(".env.local").exists()

@@ -23,6 +23,12 @@ log = logging.getLogger("hitlgate.telegram")
 
 MAX_ATTEMPTS = 3
 BOT_TEXT_LIMIT = 4096
+UPLOAD_LIMIT = 50_000_000
+PHOTO_LIMIT = 10_000_000
+_INLINE_KINDS = {
+    ".jpg": "photo", ".jpeg": "photo", ".png": "photo", ".webp": "photo",
+    ".mp4": "video", ".gif": "animation", ".mp3": "audio", ".m4a": "audio",
+}
 
 #: Which updates the bot asks Telegram to deliver, in either mode.
 ALLOWED_UPDATES = ("message", "callback_query")
@@ -47,7 +53,7 @@ class BotApi:
         return self._post(method, timeout, json=payload or {})
 
     def _post(self, method: str, timeout: float, **body: Any):
-        creates_message = method in {"sendMessage", "sendPhoto", "sendDocument"}
+        creates_message = method.startswith("send")
         uncertain = f"Delivery uncertain for {method}. Telegram may have received the message."
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
@@ -184,6 +190,28 @@ class BotApi:
             }
             result = self._post(method, 60.0, data=data, files={field: (path.name, path.read_bytes())})
         return result["message_id"]
+
+    def send_file(self, chat_id: int, name: str, data: bytes, *, caption: str = "") -> int:
+        """Upload one file, shown inline when Telegram can play or display its type."""
+        suffix = Path(name).suffix.lower()
+        kind = _INLINE_KINDS.get(suffix, "document")
+        if kind == "photo" and len(data) > PHOTO_LIMIT:
+            kind = "document"
+        fields = {"chat_id": str(chat_id), "caption": caption[:1024]}
+        while True:
+            extra = {"supports_streaming": "true"} if kind == "video" else {}
+            try:
+                result = self._post(f"send{kind.title()}", 120.0, data={**fields, **extra},
+                                    files={kind: (name, data)})
+                return result["message_id"]
+            except DeliveryUncertain:
+                raise
+            except ChannelError as exc:
+                if kind == "document":
+                    raise
+                # For example an image with unusual dimensions. The original still opens.
+                log.warning("could not show %s inline, sending it as a document: %s", name, exc)
+                kind = "document"
 
     def answer_callback(self, callback_id: str | None, text: str, alert: bool = False) -> None:
         if not callback_id:

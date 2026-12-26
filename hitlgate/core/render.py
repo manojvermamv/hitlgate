@@ -15,6 +15,7 @@ from .models import Decision, Request
 from .sanitize import sanitize_value
 
 TELEGRAM_LIMIT = 4096
+REPLY_HINT = "Reply to this message with"
 SAFE_LIMIT = 3800  # room for the button labels and Telegram's own padding
 
 
@@ -32,10 +33,14 @@ def render(request: Request) -> str:
     if request.details_url:
         parts.append("")
         parts.append(f"Details: {sanitize_value(request.details_url)}")
+    if request.files:
+        parts.append("")
+        parts.append("Files sent above:")
+        parts.extend(f"{n}. {sanitize_value(f.label)}" for n, f in enumerate(request.files, 1))
     if request.expects_text:
         parts.append("")
         hint = {"rating": "a whole number from 1 to 5", "number": "a finite number"}
-        parts.append(f"Reply to this message with {hint.get(request.input_type, 'your answer')}.")
+        parts.append(f"{REPLY_HINT} {hint.get(request.input_type, 'your answer')}.")
     parts.append("")
     parts.append(f"expires {format_time(request.expires_at)}" + f"  src {sanitize_value(request.source)}")
     return "\n".join(parts)

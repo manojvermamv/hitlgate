@@ -66,7 +66,7 @@ class MemoryStore:
             request_id = self._idem.get((source, key))
             return self.get(request_id) if request_id else None
 
-    def find_by_message(self, chat_id: int | None, message_id: int) -> Request | None:
+    def find_by_message(self, chat_id: int | str | None, message_id: int) -> Request | None:
         if chat_id is None:
             return None
         with self._lock:
@@ -85,7 +85,7 @@ class MemoryStore:
             ]
         return sorted(rows, key=lambda r: r.created_at)
 
-    def set_message_ref(self, request_id: str, chat_id: int, message_id: int) -> None:
+    def set_message_ref(self, request_id: str, chat_id: int | str, message_id: int) -> None:
         with self._lock:
             request = self._requests.get(request_id)
             if request is None:
@@ -96,7 +96,7 @@ class MemoryStore:
 
     # -- transitions --------------------------------------------------------
 
-    def begin_confirm(self, request_id: str, actor_id: int, at: float, window: float, option_id: str) -> bool:
+    def begin_confirm(self, request_id: str, actor_id: int | str, at: float, window: float, option_id: str) -> bool:
         cutoff = at - max(0.0, window)
         with self._lock:
             request = self._requests.get(request_id)
@@ -120,7 +120,7 @@ class MemoryStore:
         request_id: str,
         option_id: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -163,7 +163,7 @@ class MemoryStore:
         request_id: str,
         text: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -274,7 +274,7 @@ class MemoryStore:
     # -- events -------------------------------------------------------------
 
     def _event_locked(
-        self, request_id: str, event_type: str, actor_id: int | None, detail: dict[str, Any]
+        self, request_id: str, event_type: str, actor_id: int | str | None, detail: dict[str, Any]
     ) -> None:
         body = json.dumps(
             {"r": request_id, "t": event_type, "d": detail}, sort_keys=True, default=str

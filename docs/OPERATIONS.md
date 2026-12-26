@@ -1,10 +1,14 @@
 # Running hitlgate on one host
 
-Use this setup for several scripts on one trusted host. The listener and the jobs share a local SQLite file. Each bot needs its own database and either one polling listener or a webhook receiver. Both modes require shared storage. A different machine's local file cannot see the decision.
+New here? Start with the [Telegram](TELEGRAM.md) or [Slack](SLACK.md) setup guide. This page covers running hitlgate for real work.
+
+Use this setup for several scripts on one trusted host. The listener and the jobs share a local SQLite file. Each bot needs its own database and one listener (Telegram polling or Slack Socket Mode) or a Telegram webhook receiver. All jobs must share storage. A different machine's local file cannot see the decision.
 
 ## Set up
 
-These steps use a single bot with no `HITL_BOT` selected. For independent bot identities, skip to [Multiple bots](#multiple-bots).
+These steps use one Telegram bot. For Slack, follow the [Slack guide](SLACK.md), then use the same `hitl serve`, `--submit` and `hitl wait` commands with one listener per app.
+
+They use a single bot with no `HITL_BOT` selected. For independent bot identities, skip to [Multiple bots](#multiple-bots).
 
 [Install hitlgate](../README.md#install). Create a dedicated bot with @BotFather and press **Start** in its private chat. Run `hitl setup` or `hitl doctor --setup` from a trusted directory. The wizard hides your token and asks before saving to `.env.local`. Add `.env`, `.env.local` and `data/` to your project’s `.gitignore`. Installing a package does not update your ignore rules.
 
@@ -31,11 +35,11 @@ hitl wait "$id" --timeout 5m || exit $?
 printf 'Approved request %s\n' "$id"
 ```
 
-Use a process supervisor to restart the listener after a reboot. While it is running, avoid standalone blocking `hitl ask` commands and default Python clients on that bot. Use `Client(start=False)` with `try/finally` and `client.stop()` for a Python job. Entering the client as a context manager starts polling.
+Use a process supervisor to restart the listener after a reboot. While it is running, avoid standalone blocking `hitl ask` commands and default Python clients on that bot. Use `Client(start=False)` with `try/finally` and `client.stop()` for a Python job. Entering the client as a context manager starts its listener.
 
 ## Diagnose setup
 
-Run `hitl doctor` as the service user with the same environment as the job. It never prompts or changes Telegram registration. Exit **0** means checks passed, **1** means a storage or Telegram check failed, and **2** means a configuration or usage error. Only an approval can authorize work.
+Run `hitl doctor` as the service user with the same environment as the job. It never prompts or changes Telegram registration. Exit **0** means checks passed, **1** means a storage or channel check failed, and **2** means a configuration or usage error. Only an approval can authorize work.
 
 | Situation | What to do |
 |---|---|
@@ -47,9 +51,11 @@ Run `hitl doctor` as the service user with the same environment as the job. It n
 
 **Python** can run `hitlgate.setup()` interactively. It leaves the process environment unchanged. Export the settings or call `load_env_file(Path(".env.local"))` before `hitlgate.doctor()`. With explicit settings, use `report = hitlgate.doctor(settings)` or `report = await asyncio.to_thread(hitlgate.doctor, settings)`. Check `report.ready` before starting the client.
 
-**What a pass means** — Doctor briefly takes a SQLite write lock and rolls back, opens an existing audit file for append without writing, and uses temporary probes for missing files. It cannot verify that processes share storage. Telegram checks use only `getMe`, `getChat` and `getWebhookInfo`. Use the smoke test above to verify actual delivery and replies. Doctor cannot detect another poller or verify the deployed webhook secret.
+**What a pass means** — Doctor briefly takes a SQLite write lock and rolls back, opens an existing audit file for append without writing, and uses temporary probes for missing files. It cannot verify that processes share storage. Telegram checks use only `getMe`, `getChat` and `getWebhookInfo`. Slack checks verify both tokens, the scopes and Socket Mode, and open the approver's direct message without posting. Use the smoke test above to verify actual delivery and replies. Doctor cannot detect another poller or verify the deployed webhook secret.
 
 ## Multiple bots
+
+Named profiles are for Telegram. For several Slack apps, use a separate folder and settings for each.
 
 Use a separate bot for a different identity, approval policy or audit history. If projects share those, one bot and a distinct `--source` per project is simpler.
 
@@ -123,7 +129,7 @@ Use the same `--bot NAME` or exported `HITL_BOT` as the original request for eve
 
 - **Unknown bot or missing request** — Check `hitl bot list`, the service account and `HITL_HOME`. A request ID is only meaningful in its own bot’s store.
 - **Polling lock busy** — Another local listener may already own this bot. Use [submit and wait](#shared-jobs) or stop that listener. The OS releases the lock when the process exits.
-- **Typed answer still pending** — A fast reply may arrive before the prompt ID is saved. The listener allows retries for up to 30 seconds after question creation. Check `hitl get "$id"` first. If the question is still open, select **Reply** on the original message and send the answer again. Standalone text cannot resolve a request.
+- **Typed answer still pending** — A fast reply may arrive before the prompt ID is saved. The listener allows retries for up to 30 seconds after question creation. Check `hitl get "$id"` first. If the question is still open, select **Reply** on the original message and send the answer again. In Slack, use the text box in the message. Standalone text cannot resolve a request.
 - **No prompt** — Check the CLI error, bot identity and destination. A send error exits 1. A cancellation can leave an old message on the phone. Check the stored status before retrying.
 - **No answer yet** — Use `hitl pending` and `hitl get "$id"`. Check the listener logs for polling conflicts, then check that both processes use the same absolute database path.
 - **Wait ended** — Exit 4 means the local wait ended or the request expired. Expired requests have no selected option. Check `decision.approved` before executing an action. An open request can still receive a decision. Wait on the same ID or explicitly cancel it with `hitl cancel "$id"`. A local cancellation cannot edit a remote message by itself.
@@ -132,14 +138,23 @@ Use the same `--bot NAME` or exported `HITL_BOT` as the original request for eve
 
 ## Recover from uncertain delivery
 
-If a send times out after transmission, Telegram may already have displayed it. The bot cannot edit an unconfirmed message without its message ID. Older clients, manual retries and external retry policies can still create duplicate prompts.
+If a send times out after transmission, Telegram or Slack may already have displayed it. The bot cannot edit an unconfirmed message without its message ID. Older clients, manual retries and external retry policies can still create duplicate prompts.
 
 1. Stop the job on CLI exit 1 or Python `DeliveryUncertain`. For an approval or question, read the request ID from stderr or `exc.request_id`. Plain messages and media have no approval request ID.
 2. Run `hitl get "$id"` against the same database. If the request is cancelled with reason `delivery_uncertain`, ignore any stale buttons or reply instructions. A late tap cannot reopen it. If a decision won the race, check the executor before doing anything else.
 3. If you still need approval after confirming cancellation, submit a fresh request with a new operation key. Reusing the original key returns the stored request, including any cancellation. It does not resend. Compare request IDs when similar prompts appear.
 4. For a crash or storage error that leaves a request open, check the job and explicitly cancel the old request before replacing it. If the cancellation loses a race, read the decision again.
 
-For messages, photos and documents the client retries connection setup and pool failures, with at most three attempts total. A Telegram 429 can also be retried after the requested delay. Delays above 30 seconds are reported to the caller without an early retry. Read and write failures after a possible send stop immediately. This trades occasional manual recovery for fewer duplicate prompts.
+For messages, photos and documents the client retries connection setup and pool failures, with at most three attempts total. A rate limit (429) can also be retried after the requested delay. Delays above 30 seconds are reported to the caller without an early retry. Read and write failures after a possible send stop immediately. This trades occasional manual recovery for fewer duplicate prompts.
+
+## Upgrade to 0.4.0
+
+- [Slack](SLACK.md) is available as a second channel with `HITL_CHANNEL=slack` and the `hitlgate[slack]` extra. Telegram stays the default and needs no changes. Use a fresh `HITL_DB` for each Slack bot token, including after rotation or when moving from a Slack development build. Keep the old database for history.
+- Requests can show files before **Approve**: `files=[...]` in Python, `files_from` on `@require_approval` and `hitl ask --file PATH`. See [Preview files before approving](../README.md#preview-files-before-approving).
+- Upload time counts toward the approval timeout. Allow several minutes for large files. The limit is 50 MB each in Telegram and 100 MB in Slack. If the request closes during the upload, no prompt is sent.
+- After approval, `hitl ask` and `hitl wait` exit 1 if a file is missing or differs from the preview. Run `hitl wait` where the original file paths are available. In Python, check `files_unchanged(request_id)` before using a file from `ask()` or `submit()`.
+- Existing databases gain a `files` column on first use. Custom channels reject files until they set `max_file_size` in their capabilities and deliver `request.files` before the prompt.
+- Retries with an idempotency key must use the same file paths and contents. The chat app receives file names and contents unmasked and keeps them after the decision. Delete them there if needed.
 
 ## Upgrade to 0.3.3
 
@@ -164,7 +179,7 @@ The `api` extra now installs only Uvicorn. Declare FastAPI or cryptography direc
 4. Decorated functions expose their function name and explicitly formatted prompt fields. Supply safe extra fields through `context_from`. Missing format fields raise before delivery. Ratings are whole numbers 1 through 5. Numbers must be finite. Valid replies remain strings.
 5. Custom stores must support `processing_update(update_id)` as a context manager that commits the claim with the decision and `begin_confirm(..., option_id)`. See the SQLite implementation for the durable contract.
 
-Keep the state directory private. Telegram recipients can read message contents regardless of approval rights. Masking is best effort. SQLite and JSON exports may contain raw context, replies and outcomes. Keep secrets out of prompts, labels, URLs and logs.
+Keep the state directory private. Everyone in the chat can read message contents regardless of approval rights. Masking is best effort. SQLite and JSON exports may contain raw context, replies and outcomes. Keep secrets out of prompts, labels, URLs and logs.
 
 ## Developer walkthrough
 
@@ -188,4 +203,4 @@ The install check needs pip, venv, uv and access to the dependency index. It ins
 
 The **Quality** workflow runs the test suite on Linux (Python 3.11–3.14), macOS and Windows. It also scans tracked files for secrets and checks both package formats. Run it manually for a dry run. It has no publishing credentials.
 
-To release, publish a GitHub release from the reviewed commit with a tag matching the package version, such as `v0.3.1` for `0.3.1`. The **Release** workflow repeats the checks, verifies the tag against the installed packages and waits for approval in the `pypi` environment. Review the commit and artifacts before approving. The publishing job uses PyPI Trusted Publishing and uploads those same files. Verify with `uvx --from "hitlgate==VERSION" hitl --version` using the released version.
+To release, publish a GitHub release from the reviewed commit with a tag matching the package version, such as `v0.4.0` for `0.4.0`. The **Release** workflow repeats the checks, verifies the tag against the installed packages and waits for approval in the `pypi` environment. Review the commit and artifacts before approving. The publishing job uses PyPI Trusted Publishing and uploads those same files. Verify with `uvx --from "hitlgate==VERSION" hitl --version` using the released version.

@@ -16,7 +16,7 @@ from .base import Capabilities, Channel, Sent
 @dataclass
 class FakeChannel(Channel):
     name: str = "fake"
-    capabilities: Capabilities = field(default_factory=Capabilities)
+    capabilities: Capabilities = field(default_factory=lambda: Capabilities(max_file_size=50_000_000))
     on_press: Any = None
     on_text: Any = None
     store: StoreProtocol | None = None
@@ -52,7 +52,7 @@ class FakeChannel(Channel):
     def send_text(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self.texts.append((text, chat_id, _flat(buttons)))
@@ -61,7 +61,7 @@ class FakeChannel(Channel):
         self,
         photo: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self.media.append(("photo", photo, caption, chat_id, _flat(buttons)))
@@ -70,7 +70,7 @@ class FakeChannel(Channel):
         self,
         document: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self.media.append(("document", document, caption, chat_id, _flat(buttons)))
@@ -99,7 +99,7 @@ class FakeChannel(Channel):
         self,
         option_id: str,
         actor_id: int = 111,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         actor_name: str = "tester",
         request_id: str | None = None,
     ) -> PressResult:
@@ -118,7 +118,7 @@ class FakeChannel(Channel):
         self,
         text: str,
         actor_id: int = 111,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         actor_name: str = "tester",
         request_id: str | None = None,
     ) -> PressResult:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import threading
 import time
 from collections.abc import Sequence
@@ -21,6 +22,7 @@ from typing import Any
 from .channels.base import ChannelError, DeliveryUncertain
 from .config import ConfigError, Settings
 from .core.audit import AuditLog
+from .core.files import collect_files
 from .core.handle import PressEvent, PressResult, TextEvent, handle_press, handle_text
 from .core.models import (
     DENY,
@@ -101,10 +103,11 @@ class Gateway:
         context: dict[str, Any] | None = None,
         source: str = "default",
         idempotency_key: str | None = None,
-        chat_id: int | None = None,
-        actor_id: int | None = None,
+        chat_id: int | str | None = None,
+        actor_id: int | str | None = None,
         input_type: str | None = None,
         details_url: str | None = None,
+        files: Sequence[str | os.PathLike[str]] | None = None,
         _cancel_event: threading.Event | None = None,
     ) -> Decision:
         """Ask a human and block until they answer, it expires, or it is cancelled."""
@@ -122,7 +125,9 @@ class Gateway:
             actor_id=actor_id,
             input_type=input_type,
             details_url=details_url,
+            files=files,
             wait=True,
+            cancel_event=_cancel_event,
         )
         if waiter is None:  # an idempotent retry joined an existing request
             return self._join(request, timeout)
@@ -149,10 +154,11 @@ class Gateway:
         context: dict[str, Any] | None = None,
         source: str = "default",
         idempotency_key: str | None = None,
-        chat_id: int | None = None,
-        actor_id: int | None = None,
+        chat_id: int | str | None = None,
+        actor_id: int | str | None = None,
         input_type: str | None = None,
         details_url: str | None = None,
+        files: Sequence[str | os.PathLike[str]] | None = None,
     ) -> Request:
         """Create and deliver the prompt, then return without waiting.
 
@@ -171,6 +177,7 @@ class Gateway:
             actor_id=actor_id,
             input_type=input_type,
             details_url=details_url,
+            files=files,
             wait=False,
         )
         return request
@@ -200,11 +207,13 @@ class Gateway:
         context: dict[str, Any] | None,
         source: str,
         idempotency_key: str | None,
-        chat_id: int | None,
-        actor_id: int | None,
+        chat_id: int | str | None,
+        actor_id: int | str | None,
         input_type: str | None,
         details_url: str | None,
+        files: Sequence[str | os.PathLike[str]] | None,
         wait: bool,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[Request, threading.Event | None, float]:
         if not prompt.strip():
             raise ValueError("prompt must not be empty")
@@ -232,15 +241,19 @@ class Gateway:
         context_dict = dict(context or {})
 
         target = chat_id if chat_id is not None else self.settings.default_chat
+        caps = getattr(self.transport, "capabilities", None)
+        refs = collect_files(files, getattr(caps, "max_file_size", 0))
+        # Left out when empty so existing idempotency keys keep matching.
+        shown = {"files": [[f.name, f.sha256] for f in refs]} if refs else {}
         fingerprint = fingerprint_of(
             prompt.strip(), opts, context_dict, kind=kind_enum.value, chat_id=target,
-            actor_id=actor_id, input_type=input_type, details_url=details_url,
+            actor_id=actor_id, input_type=input_type, details_url=details_url, **shown,
         )
 
         def join_existing(existing: Request) -> tuple[Request, None, float]:
             if (not idempotency_key or existing.source != source
                     or existing.idempotency_key != idempotency_key
-                    or existing.fingerprint != fingerprint):
+                    or existing.fingerprint != fingerprint or existing.files != refs):
                 raise ValueError("idempotency conflict: use a new key for a changed request")
             return existing, None, timeout
 
@@ -250,6 +263,10 @@ class Gateway:
             existing = self.store.find_by_idempotency(source, idempotency_key)
             if existing is not None:
                 return join_existing(existing)
+
+        resolve = getattr(self.transport, "resolve_chat", None)
+        if resolve is not None:  # For example a Slack member ID becomes a DM channel.
+            target = resolve(target)
 
         created = self.clock()
         request = Request(
@@ -269,6 +286,7 @@ class Gateway:
             expires_at=created + timeout,
             input_type=input_type,
             details_url=details_url,
+            files=refs,
         )
         text = render(request)
         can_approve = fits(text, _safe_limit(self.transport))
@@ -299,8 +317,10 @@ class Gateway:
             expires_at=request.expires_at,
             can_approve=can_approve,
             input_type=input_type,
+            **shown,
         )
         try:
+            request.cancel_event = cancel_event
             self.transport.send(request, token, text, can_approve)
         except Exception as exc:
             if waiter is not None:
@@ -322,9 +342,10 @@ class Gateway:
         context: dict[str, Any] | None = None,
         source: str = "default",
         idempotency_key: str | None = None,
-        chat_id: int | None = None,
-        actor_id: int | None = None,
+        chat_id: int | str | None = None,
+        actor_id: int | str | None = None,
         details_url: str | None = None,
+        files: Sequence[str | os.PathLike[str]] | None = None,
     ) -> Decision:
         """Ask for a typed answer; the human replies to the prompt message."""
         return self.ask(
@@ -338,15 +359,16 @@ class Gateway:
             actor_id=actor_id,
             input_type="text",
             details_url=details_url,
+            files=files,
         )
 
     def resolve(
         self,
         token: str,
         index: int,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
-        chat_id: int | None,
+        chat_id: int | str | None,
     ) -> PressResult:
         """Called by a channel when a human presses a button. Never raises."""
         result = handle_press(
@@ -361,9 +383,9 @@ class Gateway:
 
     def resolve_text(
         self,
-        chat_id: int | None,
+        chat_id: int | str | None,
         reply_to_message_id: int | None,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         text: str,
     ) -> PressResult:
@@ -393,6 +415,14 @@ class Gateway:
 
     def get(self, request_id: str) -> Request | None:
         return self.store.get(request_id)
+
+    def files_unchanged(self, request_id: str) -> bool:
+        """Whether every file shown for this request still has the same contents.
+
+        Call it just before using an approved file. False for an unknown request.
+        """
+        request = self.store.get(request_id)
+        return request is not None and all(f.unchanged() for f in request.files)
 
     def pending(self, source: str | None = None) -> list[Request]:
         return self.store.list_open(source)
@@ -448,7 +478,7 @@ class Gateway:
     def send_message(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         if self.transport is None:
@@ -464,7 +494,7 @@ class Gateway:
         self,
         photo: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._send_media("send_photo", photo, caption, chat_id, buttons)
@@ -473,13 +503,13 @@ class Gateway:
         self,
         document: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._send_media("send_document", document, caption, chat_id, buttons)
 
     def _send_media(self, method: str, source: str, caption: str,
-                    chat_id: int | None, buttons: Any) -> None:
+                    chat_id: int | str | None, buttons: Any) -> None:
         if self.transport is None:
             raise RuntimeError("no transport attached")
         sender = getattr(self.transport, method, None)

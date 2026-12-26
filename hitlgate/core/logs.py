@@ -19,9 +19,13 @@ import traceback
 
 
 class TokenRedactingFilter(logging.Filter):
-    """Redact Telegram bot tokens and HMAC signatures from log records."""
+    """Redact bot tokens, one-time Slack URLs and HMAC signatures from log records."""
 
-    token_pattern = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}")
+    token_pattern = re.compile(
+        r"\d{5,}:[A-Za-z0-9_-]{20,}"
+        r"|\bx(?:ox[a-z]|app)-[A-Za-z0-9-]{10,}"  # Slack
+        r"|(?<=://hooks\.slack\.com/)\S+|(?<=://files\.slack\.com/upload/)\S+|(?<=[?&]ticket=)[^\s&]+"
+    )
     signature_pattern = re.compile(r"sha256=[a-fA-F0-9]{64}")
 
     def filter(self, record: logging.LogRecord) -> bool:

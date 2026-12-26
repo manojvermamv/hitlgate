@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .files import FileRef
+
 
 class Status(str, Enum):
     OPEN = "open"
@@ -81,7 +83,7 @@ class Decision:
     status: Status
     option: str | None = None
     label: str | None = None
-    actor_id: int | None = None
+    actor_id: int | str | None = None
     actor_name: str | None = None
     at: float = 0.0
     reason: str | None = None
@@ -130,8 +132,8 @@ class Request:
     options: tuple[Option, ...]
     context: dict[str, Any] = field(default_factory=dict)
     source: str = "default"
-    chat_id: int | None = None
-    actor_id: int | None = None
+    chat_id: int | str | None = None
+    actor_id: int | str | None = None
     status: Status = Status.OPEN
     version: int = 1
     fingerprint: str = ""
@@ -148,6 +150,9 @@ class Request:
     confirm_by: int | None = None
     confirm_option: str | None = None
     details_url: str | None = None
+    files: tuple[FileRef, ...] = ()
+    # Set only while the caller is sending; never stored.
+    cancel_event: Any = field(default=None, repr=False, compare=False)
 
     @property
     def default_option(self) -> str:
@@ -209,6 +214,7 @@ class Request:
             "input_type": self.input_type,
             "input_value": self.input_value,
             "details_url": self.details_url,
+            "files": [{"name": f.name, "size": f.size, "sha256": f.sha256} for f in self.files],
         }
 
 

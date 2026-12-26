@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from . import state
+from .files import FileRef
 from .jcs import canonical_bytes
 from .models import Action, Decision, Kind, Option, Request, Status
 
@@ -56,7 +57,8 @@ CREATE TABLE IF NOT EXISTS requests (
     confirm_at REAL,
     confirm_by INTEGER,
     confirm_option TEXT,
-    details_url TEXT
+    details_url TEXT,
+    files TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_requests_token
     ON requests(token_hash) WHERE token_hash IS NOT NULL;
@@ -93,6 +95,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "confirm_by": "INTEGER",
     "confirm_option": "TEXT",
     "details_url": "TEXT",
+    "files": "TEXT",
 }
 
 
@@ -170,14 +173,14 @@ class StoreProtocol(Protocol):
 
     def find_by_idempotency(self, source: str, key: str) -> Request | None: ...
 
-    def find_by_message(self, chat_id: int | None, message_id: int) -> Request | None: ...
+    def find_by_message(self, chat_id: int | str | None, message_id: int) -> Request | None: ...
 
     def list_open(self, source: str | None = None) -> list[Request]: ...
 
-    def set_message_ref(self, request_id: str, chat_id: int, message_id: int) -> None: ...
+    def set_message_ref(self, request_id: str, chat_id: int | str, message_id: int) -> None: ...
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
+        self, request_id: str, actor_id: int | str, at: float, window: float, option_id: str
     ) -> bool: ...
 
     def decide(
@@ -185,7 +188,7 @@ class StoreProtocol(Protocol):
         request_id: str,
         option_id: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -196,7 +199,7 @@ class StoreProtocol(Protocol):
         request_id: str,
         text: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -308,8 +311,8 @@ class Store:
                     """INSERT INTO requests (id, kind, prompt, options, context, source,
                        chat_id, actor_id, status, version, fingerprint, token_hash,
                        idempotency_key, created_at, expires_at, message_id,
-                       input_type, details_url)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       input_type, details_url, files)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         request.id,
                         request.kind.value,
@@ -329,6 +332,7 @@ class Store:
                         request.message_id,
                         request.input_type,
                         request.details_url,
+                        json.dumps([f.to_dict() for f in request.files]) if request.files else None,
                     ),
                 )
         except sqlite3.IntegrityError as exc:
@@ -340,7 +344,10 @@ class Store:
             if existing is None:
                 raise
             raise DuplicateRequest(existing) from exc
-        self._event(request.id, "created", None, {"status": request.status.value})
+        detail: dict[str, Any] = {"status": request.status.value}
+        if request.files:
+            detail["files"] = [f.sha256 for f in request.files]
+        self._event(request.id, "created", None, detail)
         return request
 
     def get(self, request_id: str) -> Request | None:
@@ -363,7 +370,7 @@ class Store:
             ).fetchone()
         return _row_to_request(row) if row else None
 
-    def find_by_message(self, chat_id: int | None, message_id: int) -> Request | None:
+    def find_by_message(self, chat_id: int | str | None, message_id: int) -> Request | None:
         """The open text request whose prompt message this reply answers."""
         if chat_id is None:
             return None
@@ -386,7 +393,7 @@ class Store:
             rows = conn.execute(sql, args).fetchall()
         return [_row_to_request(row) for row in rows]
 
-    def set_message_ref(self, request_id: str, chat_id: int, message_id: int) -> None:
+    def set_message_ref(self, request_id: str, chat_id: int | str, message_id: int) -> None:
         with self._connection() as conn:
             conn.execute(
                 "UPDATE requests SET chat_id = ?, message_id = ? WHERE id = ?",
@@ -396,7 +403,7 @@ class Store:
     # -- transitions --------------------------------------------------------
 
     def begin_confirm(
-        self, request_id: str, actor_id: int, at: float, window: float, option_id: str
+        self, request_id: str, actor_id: int | str, at: float, window: float, option_id: str
     ) -> bool:
         """Atomically claim the first of two presses.
 
@@ -420,7 +427,7 @@ class Store:
         request_id: str,
         option_id: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -469,7 +476,7 @@ class Store:
         request_id: str,
         text: str,
         *,
-        actor_id: int | None,
+        actor_id: int | str | None,
         actor_name: str | None,
         at: float,
         token_digest: str | None = None,
@@ -589,7 +596,7 @@ class Store:
     # -- events -------------------------------------------------------------
 
     def _event(
-        self, request_id: str, event_type: str, actor_id: int | None, detail: dict[str, Any]
+        self, request_id: str, event_type: str, actor_id: int | str | None, detail: dict[str, Any]
     ) -> None:
         at = time.time()
         body = json.dumps(
@@ -687,4 +694,5 @@ def _row_to_request(row: sqlite3.Row) -> Request:
         confirm_by=row["confirm_by"],
         confirm_option=row["confirm_option"],
         details_url=row["details_url"],
+        files=tuple(FileRef(**f) for f in json.loads(row["files"] or "[]")),
     )

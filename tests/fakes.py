@@ -36,6 +36,12 @@ class RecordingApi:
         )
         return self._next
 
+    def send_file(self, chat_id, name, data, *, caption=""):
+        self._next += 1
+        self.media.append({"kind": "file", "chat_id": chat_id, "source": name,
+                           "data": data, "caption": caption, "prompts_before": len(self.messages)})
+        return self._next
+
     def edit_message_text(self, chat_id, message_id, text, *, keyboard=None):
         self.edits.append({"chat_id": chat_id, "message_id": message_id, "text": text})
         return True

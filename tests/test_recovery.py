@@ -448,7 +448,7 @@ def test_doctor_storage_reports_a_different_bot(settings):
     assert _storage(settings.db_path, True, "123456789").ok
     assert _storage(settings.db_path, True).ok  # local mode has no bot
     check = _storage(settings.db_path, True, "654321")
-    assert not check.ok and "different Telegram bot" in check.message
+    assert not check.ok and "different bot" in check.message
 
 
 def test_approved_async_tool_keeps_decision_audit(gateway):

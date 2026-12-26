@@ -27,6 +27,10 @@ PLACEHOLDER = re.compile(
 # (name, pattern). Each match is reported with file:line.
 RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
+        "Slack bot or app token",
+        re.compile(r"\b(?:xoxb|xapp)-[A-Za-z0-9-]{20,}"),
+    ),
+    (
         "Telegram bot token",
         re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"),
     ),

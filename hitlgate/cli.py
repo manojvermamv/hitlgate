@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import os
 import signal
 import sqlite3
@@ -158,7 +159,7 @@ def _preflight(args: argparse.Namespace) -> int:
     if args.command == "setup" or args.setup:
         if args.db or args.audit_log or getattr(args, "all", False):
             raise ConfigError("Interactive setup configures one bot at a time without path overrides.")
-        report = setup(mode=args.mode, bot=args.bot)
+        report = setup(mode=args.mode, bot=args.bot, channel=getattr(args, "channel", None))
         if args.bot is not None:
             return report.exit_code
     elif args.all:
@@ -231,6 +232,11 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _telegram(args, settings)
     if args.command == "serve":
         return _serve(args)
+    if args.command == "slack":
+        from .channels.slack.manifest import create_app_url, manifest
+        print(json.dumps(manifest(), indent=2))
+        print(f"Create the app: {create_app_url()}", file=sys.stderr)
+        return EXIT_OK
 
     # Everything below is local: no token, no allow-list, no network.
     db, audit = _paths(args)
@@ -249,7 +255,21 @@ def _dispatch(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
+def _chat(raw: str) -> int | str:
+    if re.fullmatch(r"-?\d+", raw):
+        return int(raw)
+    if re.fullmatch(r"[CDGUW][A-Z0-9]{5,}", raw):
+        return raw
+    raise argparse.ArgumentTypeError("use a numeric Telegram chat ID or a Slack ID such as C012AB3CD")
+
+
+def _check_chat(args: argparse.Namespace, settings: Settings) -> None:
+    if args.chat is not None and isinstance(args.chat, str) != (settings.channel == "slack"):
+        raise ConfigError(f"--chat does not match the configured channel ({settings.channel}).")
+
+
 def _send(args: argparse.Namespace, settings: Settings) -> int:
+    _check_chat(args, settings)
     client = Client(settings, start=False)
     try:
         client.send_message(args.text, args.chat)
@@ -261,18 +281,19 @@ def _send(args: argparse.Namespace, settings: Settings) -> int:
 
 def _ask(args: argparse.Namespace, settings: Settings) -> int:
     settings.require_allowlist()
+    _check_chat(args, settings)
     input_type = "text" if args.text else args.input
     options = Client.parse_options(args.option) if args.option else None
     timeout = parse_duration(args.timeout) if args.timeout else settings.default_timeout
     client = Client(settings, start=False)
     try:
-        if settings.bot_name and not args.submit:
-            client.start()  # Claim polling before sending a prompt.
+        if not args.submit and (settings.bot_name or settings.channel == "slack"):
+            client.start()  # Slack does not queue offline taps.
         request = client.submit(
             args.prompt, options, kind=Kind.QUESTION if input_type else Kind.APPROVAL,
             timeout=timeout, context=_read_context(args.context), source=args.source,
             idempotency_key=args.idem, chat_id=args.chat, input_type=input_type,
-            details_url=args.details_url,
+            details_url=args.details_url, files=args.file,
         )
         if args.submit:
             print(request.id)
@@ -280,7 +301,8 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
         if request.status is Status.OPEN:
             _waiting(request, args.bot)
             client.start()
-        return _report(client.wait_for(request.id, timeout), args)
+        decision = client.wait_for(request.id, timeout)
+        return _report_checked(client, request.id, decision, args)
     finally:
         client.stop()
 
@@ -362,7 +384,8 @@ def _serve(args: argparse.Namespace) -> int:
                     client.stop()
                     raise
                 clients.append(client)
-                print(f"{name or 'default'}: polling for answers. Ctrl+C to stop.", flush=True)
+                verb = "listening on Slack" if settings.channel == "slack" else "polling"
+                print(f"{name or 'default'}: {verb} for answers. Ctrl+C to stop.", flush=True)
             except (ConfigError, ChannelError, OSError, sqlite3.Error) as exc:
                 if not args.all:
                     raise
@@ -378,6 +401,14 @@ def _serve(args: argparse.Namespace) -> int:
         for client in clients:
             client.stop()
     return EXIT_ERROR if failed else EXIT_OK
+
+
+def _report_checked(source, request_id: str, decision, args: argparse.Namespace) -> int:
+    """Never report success for a file that differs from the one the approver saw."""
+    if decision.approved and not source.files_unchanged(request_id):
+        print("An approved file is missing or has changed. Do not use it; ask again.", file=sys.stderr)
+        return EXIT_ERROR
+    return _report(decision, args)
 
 
 def _report(decision, args: argparse.Namespace) -> int:
@@ -418,6 +449,8 @@ def _get(args: argparse.Namespace, store: Store) -> int:
     else:
         print(f"{request.id}  {request.status.value}  {request.kind.value}  {request.source}")
         print(f"prompt: {sanitize_value(request.prompt)}")
+        for file in request.files:
+            print(f"file: {sanitize_value(file.label)}")
         if request.status is Status.OPEN:
             print(f"expires {format_time(request.expires_at)}")
         if request.decision:
@@ -437,7 +470,7 @@ def _wait_cmd(args: argparse.Namespace, db: Path, audit: Path) -> int:
     if request and request.status is Status.OPEN:
         _waiting(request, args.bot)
     decision = gateway.wait_for(args.request_id, timeout)
-    return _report(decision, args)
+    return _report_checked(gateway, args.request_id, decision, args)
 
 
 def _cancel(args: argparse.Namespace, db: Path, audit: Path) -> int:
@@ -493,7 +526,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--mode", choices=["polling", "webhook"])
             command.add_argument("--token-env", help="environment variable holding the bot token")
 
-    check = sub.add_parser("doctor", help="check local storage and Telegram setup")
+    check = sub.add_parser("doctor", help="check local storage and Telegram or Slack setup")
     check.add_argument("--all", action="store_true", help="check all registered bots")
     check.add_argument("--mode", choices=["polling", "webhook", "local"])
     output = check.add_mutually_exclusive_group()
@@ -501,10 +534,11 @@ def _parser() -> argparse.ArgumentParser:
     output.add_argument("--setup", action="store_true", help="run interactive setup first")
     wizard = sub.add_parser("setup", help="configure the selected bot interactively and run doctor")
     wizard.add_argument("--mode", choices=["polling", "webhook"])
+    wizard.add_argument("--channel", choices=["telegram", "slack"])
 
     send = sub.add_parser("send", help="send a plain message")
     send.add_argument("text")
-    send.add_argument("--chat", type=int)
+    send.add_argument("--chat", type=_chat, help="Telegram chat ID or Slack channel or member ID")
 
     ask = sub.add_parser("ask", help="ask and wait for a decision")
     ask.add_argument("prompt")
@@ -514,11 +548,13 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--context", help="path to a JSON or text block shown with the prompt")
     ask.add_argument("--source", default="cli")
     ask.add_argument("--idem", help="idempotency key: a retry reuses the first request")
-    ask.add_argument("--chat", type=int)
+    ask.add_argument("--chat", type=_chat, help="Telegram chat ID or Slack channel or member ID")
     ask.add_argument("--text", action="store_true", help="ask for a typed reply")
     ask.add_argument("--input", choices=["text", "number", "rating"],
                      help="free-form input; the human replies to the message")
     ask.add_argument("--details-url", help="link shown with the prompt")
+    ask.add_argument("--file", action="append", metavar="PATH",
+                     help="repeatable; show a file before the prompt")
     ask.add_argument("--submit", action="store_true",
                      help="deliver without waiting; print the request id")
     ask.add_argument("--json", action="store_true")
@@ -541,10 +577,13 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("verify-chain", help="verify the event hash chain")
 
-    serve = sub.add_parser("serve", help="run the long-polling listener here")
+    serve = sub.add_parser("serve", help="run the Telegram or Slack listener here")
     serve.add_argument("--all", action="store_true", help="run all registered polling profiles")
     serve.add_argument("--drop-pending", action="store_true",
                        help="discard updates queued while the bot was offline")
+
+    slack = sub.add_parser("slack", help="print the Slack app manifest")
+    slack.add_argument("action", choices=["manifest"])
 
     telegram = sub.add_parser("telegram", help="inspect or switch the bot's mode")
     tg_sub = telegram.add_subparsers(dest="action", required=True)

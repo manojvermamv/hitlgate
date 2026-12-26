@@ -61,9 +61,12 @@ class Client:
                 raise
 
     def _default_transport(self) -> Transport:
-        from ..channels.telegram import TelegramChannel
+        if self.settings.channel == "slack":
+            from ..channels.slack import SlackChannel as DefaultChannel
+        else:
+            from ..channels.telegram import TelegramChannel as DefaultChannel
 
-        return TelegramChannel(
+        return DefaultChannel(
             self.settings,
             self.store,
             on_press=self.gateway.resolve,
@@ -168,7 +171,7 @@ class Client:
     def send_message(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._ensure_open()
@@ -178,7 +181,7 @@ class Client:
         self,
         photo: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._ensure_open()
@@ -188,7 +191,7 @@ class Client:
         self,
         document: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         self._ensure_open()
@@ -212,6 +215,10 @@ class Client:
 
     def get(self, request_id: str) -> Request | None:
         return self.gateway.get(request_id)
+
+    def files_unchanged(self, request_id: str) -> bool:
+        """Whether the files shown for this request still have the same contents."""
+        return self.gateway.files_unchanged(request_id)
 
     def pending(self, source: str | None = None) -> list[Request]:
         return self.gateway.pending(source)
@@ -268,7 +275,7 @@ class AsyncClient:
     async def send_message(
         self,
         text: str,
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         await asyncio.to_thread(self._client.send_message, text, chat_id, buttons)
@@ -277,7 +284,7 @@ class AsyncClient:
         self,
         photo: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         await asyncio.to_thread(self._client.send_photo, photo, caption, chat_id, buttons)
@@ -286,7 +293,7 @@ class AsyncClient:
         self,
         document: str,
         caption: str = "",
-        chat_id: int | None = None,
+        chat_id: int | str | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
         await asyncio.to_thread(
@@ -303,6 +310,9 @@ class AsyncClient:
 
     async def submit(self, prompt: str, options: Any = None, **kwargs: Any) -> Request:
         return await asyncio.to_thread(self._client.submit, prompt, options, **kwargs)
+
+    async def files_unchanged(self, request_id: str) -> bool:
+        return await asyncio.to_thread(self._client.files_unchanged, request_id)
 
     async def wait_for(self, request_id: str, timeout: float | None = None) -> Decision:
         return await asyncio.to_thread(self._client.wait_for, request_id, timeout)

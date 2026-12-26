@@ -15,6 +15,7 @@ import logging
 import threading
 from collections.abc import Sequence
 from contextlib import ExitStack
+from dataclasses import replace
 from typing import Any, Self
 
 from ..config import ConfigError, Settings
@@ -28,6 +29,7 @@ from ..transports.base import Transport
 log = logging.getLogger("hitlgate.client")
 
 REAP_INTERVAL = 1.0
+SHORT_POLL = 1  # Telegram server wait, excluding network delays and retries.
 
 
 class Client:
@@ -37,13 +39,19 @@ class Client:
         transport: Transport | None = None,
         *,
         start: bool = True,
+        long_poll: bool = False,
     ) -> None:
         self.settings = settings or Settings.from_env()
+        if not long_poll:
+            self.settings = replace(
+                self.settings, poll_timeout=min(self.settings.poll_timeout, SHORT_POLL)
+            )
         self.store = Store(self.settings.db_path)
         self.gateway = Gateway(self.settings, self.store, audit=AuditLog(self.settings.audit_path))
         self.transport = transport or self._default_transport()
         self.gateway.transport = self.transport
         self._stop = threading.Event()
+        self._lifecycle = threading.Lock()
         self._threads: list[threading.Thread] = []
         if start:
             try:
@@ -70,6 +78,10 @@ class Client:
             raise RuntimeError("Client is closed. Create a new client after stop().")
 
     def start(self) -> Client:
+        with self._lifecycle:  # Concurrent first calls must share one listener.
+            return self._start()
+
+    def _start(self) -> Client:
         self._ensure_open()
         if self._threads:
             return self
@@ -114,11 +126,12 @@ class Client:
 
     def stop(self) -> None:
         self.request_stop()
-        if not self._threads and hasattr(self.transport, "close_api"):
-            self.transport.close_api()
-        for thread in self._threads:
-            thread.join(timeout=self.settings.poll_timeout + 5)
-        self._threads.clear()
+        with self._lifecycle:
+            if not self._threads and hasattr(self.transport, "close_api"):
+                self.transport.close_api()
+            for thread in self._threads:
+                thread.join(timeout=self.settings.poll_timeout + 5)
+            self._threads.clear()
 
     def __enter__(self) -> Self:
         return self.start()
@@ -225,8 +238,11 @@ class Client:
 class AsyncClient:
     """Async facade; the work happens on a thread, so blocking is contained."""
 
-    def __init__(self, settings: Settings | None = None, transport: Transport | None = None) -> None:
-        self._client = Client(settings, transport, start=False)
+    def __init__(
+        self, settings: Settings | None = None, transport: Transport | None = None,
+        *, long_poll: bool = False,
+    ) -> None:
+        self._client = Client(settings, transport, start=False, long_poll=long_poll)
         self._started = False
 
     async def start(self) -> AsyncClient:

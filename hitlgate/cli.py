@@ -264,9 +264,6 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
     input_type = "text" if args.text else args.input
     options = Client.parse_options(args.option) if args.option else None
     timeout = parse_duration(args.timeout) if args.timeout else settings.default_timeout
-    if not args.submit:
-        # A one-shot CLI waits for the in-flight poll to finish on shutdown.
-        settings = replace(settings, poll_timeout=min(settings.poll_timeout, 1))
     client = Client(settings, start=False)
     try:
         if settings.bot_name and not args.submit:
@@ -354,7 +351,7 @@ def _serve(args: argparse.Namespace) -> int:
             try:
                 settings = bots.settings(name) if bots else build_settings(args)
                 settings.require_allowlist()
-                client = Client(settings, start=False)
+                client = Client(settings, start=False, long_poll=True)
                 try:
                     if not settings.bot_name:
                         client.transport.check_polling()

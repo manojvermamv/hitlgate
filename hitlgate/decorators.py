@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import threading
 from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
@@ -66,7 +67,22 @@ def require_approval(
         if inspect.iscoroutinefunction(func):
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                await asyncio.to_thread(approve, *prepare(*args, **kwargs))
+                text, context = prepare(*args, **kwargs)
+                abandoned = threading.Event()
+                waiting = asyncio.create_task(asyncio.to_thread(
+                    gateway.ask, text, options, timeout=timeout, source=source,
+                    context=context, _cancel_event=abandoned,
+                ))
+                try:
+                    decision = await asyncio.shield(waiting)
+                except asyncio.CancelledError:
+                    # The worker can still be sending. Let it withdraw the prompt once delivered.
+                    abandoned.set()
+                    cleanup = asyncio.gather(waiting, return_exceptions=True)
+                    await asyncio.wait([cleanup], timeout=5)
+                    raise
+                if not decision.approved:
+                    raise ApprovalDenied(decision)
                 return await func(*args, **kwargs)
 
             return async_wrapper  # type: ignore[return-value]

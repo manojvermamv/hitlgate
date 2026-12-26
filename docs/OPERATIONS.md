@@ -141,6 +141,12 @@ If a send times out after transmission, Telegram may already have displayed it. 
 
 For messages, photos and documents the client retries connection setup and pool failures, with at most three attempts total. A Telegram 429 can also be retried after the requested delay. Delays above 30 seconds are reported to the caller without an early retry. Read and write failures after a possible send stop immediately. This trades occasional manual recovery for fewer duplicate prompts.
 
+## Upgrade to 0.3.3
+
+- For persistent Python listeners, set `long_poll=True` on `Client` or `AsyncClient` to retain the configured polling interval. The default one-second poll improves shutdown latency but increases idle polling. Network retries may still delay shutdown. `hitl serve` keeps long polling.
+- Cancelling a decorated async task while it waits withdraws its pending request. A decision already recorded stays final. Cancellation cannot undo work already executed.
+- Run `hitl doctor` to check the configured bot against an existing database. Local-only checks require no bot. If previous prompts contained credentials in JSON strings, check Telegram and audit history privately and rotate any exposed secrets.
+
 ## Upgrade to 0.3.2
 
 - Stop old listeners first. Open each existing SQLite database with its original bot on first use. Earlier databases have no recorded bot identity. The Telegram channel saves the numeric ID and clears the unverified polling offset once. Requests and deduplication records stay intact. Use a separate database for a different bot. Rotating the same bot’s token preserves its offset.

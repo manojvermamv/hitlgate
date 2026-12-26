@@ -246,7 +246,7 @@ def handle_text(
         at=now,
     )
     if updated is None or updated.decision is None:
-        return _result(request, "Already answered.", chat_text="Already answered.")
+        return _result(request, "Already answered.")
 
     if audit:
         audit.write(

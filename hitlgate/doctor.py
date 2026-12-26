@@ -39,7 +39,7 @@ class DoctorReport:
         return {**asdict(self), "ready": self.ready}
 
 
-def _storage(path: Path, sqlite: bool) -> Check:
+def _storage(path: Path, sqlite: bool, bot_id: str = "") -> Check:
     name = "sqlite" if sqlite else "audit"
     key = "HITL_DB" if sqlite else "HITL_AUDIT_LOG"
     try:
@@ -57,7 +57,15 @@ def _storage(path: Path, sqlite: bool) -> Check:
                 with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
                     db.execute("BEGIN IMMEDIATE")
                     db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                    bound = bot_id and db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+                    ).fetchone()
+                    owner = bound and db.execute(
+                        "SELECT value FROM meta WHERE key = 'telegram_bot_id'").fetchone()
                     db.rollback()
+                if owner and owner[0] != bot_id:
+                    return Check(name, False, "Database belongs to a different Telegram bot. "
+                                 "Use a separate HITL_DB or a named profile.")
             else:
                 os.close(os.open(path, os.O_WRONLY | os.O_APPEND))
         else:
@@ -187,7 +195,8 @@ def doctor(settings: Settings | None = None, *, mode: str | None = None,
                                 "HITL_WEBHOOK_SECRET or leave blank to derive it."))
     invalid = any(not c.ok for c in checks)
     if not any(c.name == "paths" for c in checks):
-        checks.extend([_storage(db, True), _storage(audit, False)])
+        bot_id = "" if mode == "local" else settings.bot_token.partition(":")[0]
+        checks.extend([_storage(db, True, bot_id), _storage(audit, False)])
     if mode != "local" and not invalid:
         checks.extend(_telegram(settings, mode))
     return DoctorReport(mode, tuple(checks), 2 if invalid else int(any(not c.ok for c in checks)))

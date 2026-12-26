@@ -327,17 +327,14 @@ def test_listener_metadata_error_reaches_caller(settings):
         client.stop()
 
 
-def test_standalone_ask_limits_poll_timeout(settings):
-    from hitlgate.cli import _ask, _parser
+def test_only_long_poll_clients_use_the_full_timeout(settings):
+    from hitlgate import Client
 
-    with patch("hitlgate.cli.Client") as factory:
-        client = factory.return_value
-        client.submit.return_value.status = Status.OPEN
-        client.wait_for.return_value = Decision(Status.RESOLVED, option="approve")
-        with patch("hitlgate.cli._waiting"):
-            assert _ask(_parser().parse_args(["ask", "Approve?"]), settings) == 0
-        assert factory.call_args.args[0].poll_timeout == 1
-        assert settings.poll_timeout == 25
+    for long_poll, expected in ((False, 1), (True, 25)):
+        client = Client(settings, start=False, long_poll=long_poll)
+        assert client.transport.settings.poll_timeout == expected
+        client.stop()
+    assert settings.poll_timeout == 25
 
 
 def test_late_reply_gets_one_notification(settings):
@@ -373,3 +370,103 @@ def test_stopped_clients_reject_reuse_without_sending(settings):
                 await client.start()
 
     asyncio.run(run())
+
+
+def test_cancelled_async_tool_withdraws_its_prompt(gateway):
+    import asyncio
+
+    calls = []
+
+    @require_approval(gateway, "Deploy?")
+    async def deploy():
+        calls.append(1)
+
+    async def run():
+        task = asyncio.create_task(deploy())
+        async with asyncio.timeout(3):
+            while not gateway.pending():
+                await asyncio.sleep(0.01)
+        request = gateway.pending()[0]
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return request
+
+    request = asyncio.run(run())
+    assert gateway.get(request.id).status is Status.CANCELLED
+    assert not calls
+    assert not gateway._events
+
+
+def test_concurrent_starts_share_one_listener(settings):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from hitlgate import Client
+
+    client = Client(settings, start=False)
+    ready = threading.Barrier(4)
+    prepared = []
+
+    def prepare():
+        prepared.append(1)
+        time.sleep(0.05)
+        return lambda stop: stop.wait()
+
+    def start(_):
+        ready.wait()
+        client.start()
+
+    try:
+        with patch.object(client.transport, "prepare_polling", prepare):
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(start, range(4)))
+        assert len(prepared) == 1
+        assert len(client._threads) == 2
+    finally:
+        client.stop()
+
+
+def test_lost_race_reply_gets_one_notification(settings):
+    from test_update_handler import reply_update
+
+    store = Store(settings.db_path)
+    api = RecordingApi()
+    make_store_request(store, input_type="text", options=(), expires_at=9e9)
+    hook = TelegramWebhook(TelegramChannel(settings, store, api=api))
+    with patch.object(store, "answer_text", return_value=None):
+        assert hook.handle(reply_update("late"))[0] == 200
+    assert [m["text"] for m in api.messages] == ["Already answered."]
+
+
+def test_doctor_storage_reports_a_different_bot(settings):
+    from hitlgate.doctor import _storage
+
+    store = Store(settings.db_path)
+    assert _storage(settings.db_path, True, "654321").ok  # not bound yet
+    store.bind_bot("123456789")
+    assert _storage(settings.db_path, True, "123456789").ok
+    assert _storage(settings.db_path, True).ok  # local mode has no bot
+    check = _storage(settings.db_path, True, "654321")
+    assert not check.ok and "different Telegram bot" in check.message
+
+
+def test_approved_async_tool_keeps_decision_audit(gateway):
+    import asyncio
+    import json
+
+    @require_approval(gateway, "Deploy?")
+    async def deploy():
+        return "done"
+
+    async def run():
+        task = asyncio.create_task(deploy())
+        async with asyncio.timeout(3):
+            while not gateway.transport.sent:
+                await asyncio.sleep(0.01)
+            gateway.transport.press("approve")
+            assert await task == "done"
+
+    asyncio.run(run())
+    events = [json.loads(line)["event"] for line in gateway.audit.path.read_text().splitlines()]
+    assert events.count("decision") == 1

@@ -78,7 +78,7 @@ def test_aws_secrets_masked_without_hiding_the_target(gateway):
         assert text == "AWS_SECRET_ACCESS_KEY=***REDACTED***" + suffix
     assert secret not in sanitize_value("API-Key: " + secret)
     assert secret not in sanitize_value("api-key " + secret)
-    for label in ("--api-key ", "API_KEY ", "api-key=", "AWS_SESSION_TOKEN: "):
+    for label in ("--api-key ", "--api_key ", "api-key=", "AWS_SESSION_TOKEN: "):
         assert "private" not in sanitize_value(label + "private")
     gateway.submit(f"Delete the api-key billing-prod now? AWS_SECRET_ACCESS_KEY={secret}",
                    context={"credentials": {"AWS_SECRET_ACCESS_KEY": secret}})
@@ -86,3 +86,49 @@ def test_aws_secrets_masked_without_hiding_the_target(gateway):
     for output in (gateway.transport.last().text, gateway.settings.audit_path.read_text()):
         assert secret not in output
         assert "api-key billing-prod now?" in output
+
+
+def test_json_text_secrets_masked():
+    import json
+    from hitlgate.core.sanitize import sanitize_value
+
+    secret = 'synthetic "quoted" ' + "X" * 20
+    for key in ("AWS_SECRET_ACCESS_KEY", "SecretAccessKey", "secret_access_key",
+                "AWS_SESSION_TOKEN", "api_key", "api-key", "password"):
+        assert sanitize_value({key: secret}) == {key: "***REDACTED***"}
+        for separators in ((",", ":"), (", ", ": ")):
+            text = json.dumps({key: secret, "target": "billing"}, separators=separators)
+            masked = sanitize_value(text)
+            assert "synthetic" not in masked and "X" * 20 not in masked
+            assert "billing" in masked
+        nested = sanitize_value(json.dumps(json.dumps({key: "synthetic"})))
+        assert "synthetic" not in nested
+
+
+def test_url_masking_keeps_the_target():
+    from hitlgate.core.sanitize import sanitize_value
+
+    for text in ("Deploy https://registry.example.com:5000/billing@sha256:abc",
+                 "Deploy https://registry.example.com/billing:v2@sha256:abc",
+                 "Rotate api_key billing-prod now?"):
+        assert sanitize_value(text) == text
+    for password in ("hunter2", "12345", "a/b@c"):
+        assert sanitize_value(f"postgres://app:{password}@db:5432/x") == "postgres://app:***REDACTED***@db:5432/x"
+    assert "hunter2" not in sanitize_value("redis://:hunter2@cache:6379")
+
+
+def test_secret_masking_handles_nested_values_and_short_credentials():
+    import json
+    from hitlgate.core.sanitize import sanitize_value
+
+    for text in (
+        'API_KEY private',
+        'postgres://app:123/private@db',
+        "{'password': 'first private', 'target':'billing'}",
+        json.dumps({"token": ["first", "second private"], "target": "billing"}),
+        json.dumps(json.dumps({"password": "first private", "target": "billing"})),
+    ):
+        masked = sanitize_value(text)
+        assert "private" not in masked
+        if "billing" in text:
+            assert "billing" in masked

@@ -105,8 +105,11 @@ class Gateway:
         actor_id: int | None = None,
         input_type: str | None = None,
         details_url: str | None = None,
+        _cancel_event: threading.Event | None = None,
     ) -> Decision:
         """Ask a human and block until they answer, it expires, or it is cancelled."""
+        if _cancel_event is not None and _cancel_event.is_set():
+            return Decision(status=Status.CANCELLED, at=self.clock(), reason="cancelled")
         request, waiter, timeout = self._create(
             prompt,
             options,
@@ -124,7 +127,7 @@ class Gateway:
         if waiter is None:  # an idempotent retry joined an existing request
             return self._join(request, timeout)
 
-        decision = self._wait(request.id, waiter, request.expires_at)
+        decision = self._wait(request.id, waiter, request.expires_at, _cancel_event)
         self.audit.write(
             request.id,
             "decision",
@@ -525,7 +528,10 @@ class Gateway:
         if event is not None:
             event.set()
 
-    def _wait(self, request_id: str, event: threading.Event, expires_at: float) -> Decision:
+    def _wait(
+        self, request_id: str, event: threading.Event, expires_at: float,
+        cancel_event: threading.Event | None = None,
+    ) -> Decision:
         """Wait for a wake-up, re-reading the store so another process can decide.
 
         The Event makes the common path instant; the periodic store read makes a
@@ -533,6 +539,12 @@ class Gateway:
         one) visible without a restart.
         """
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    self.cancel(request_id)
+                except Exception:
+                    self._forget(request_id)
+                    raise
             remaining = max(0.0, expires_at - self.clock())
             event.wait(min(remaining, 0.5))
             with self._lock:

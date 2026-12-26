@@ -81,3 +81,11 @@ def test_blank_storage_uses_local_defaults():
     settings = Settings.from_env({"HITL_DB": "", "HITL_AUDIT_LOG": ""})
     assert settings.db_path == Path("data/hitl.sqlite")
     assert settings.audit_path == Path("data/audit.jsonl")
+
+
+def test_blank_poll_timeout_and_api_base_use_defaults():
+    from hitlgate import Settings
+
+    settings = Settings.from_env({"HITL_POLL_TIMEOUT": "", "HITL_API_BASE": " "})
+    assert settings.poll_timeout == 25
+    assert settings.api_base == "https://api.telegram.org"

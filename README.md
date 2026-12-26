@@ -441,7 +441,7 @@ Without a profile, the CLI checks the environment, then `.env.local`, then `.env
 | `HITL_CONFIRM_WINDOW` | `120` | Seconds allowed between the two presses of a `confirm=True` option |
 | `HITL_WEBHOOK_SECRET` | derived from `HITL_SECRET` | Secret Telegram echoes in `X-Telegram-Bot-Api-Secret-Token` |
 | `HITL_PUBLIC_URL` | — | Default `https://` URL for `hitl telegram mode webhook` |
-| `HITL_POLL_TIMEOUT` | `25` | Listener long-poll seconds. Standalone `hitl ask` caps each poll at one second. |
+| `HITL_POLL_TIMEOUT` | `25` | `hitl serve` long-poll seconds. `hitl ask` and Python clients request one-second polls by default. Pass `long_poll=True` to `Client` or `AsyncClient` for a persistent listener. |
 | `HITL_API_BASE` | `https://api.telegram.org` | Export in the process environment. Project env files cannot set the API destination. |
 | `HITL_LOG_LEVEL` | `info` | `debug`, `info`, `warning` |
 

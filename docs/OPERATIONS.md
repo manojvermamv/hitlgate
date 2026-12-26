@@ -6,7 +6,7 @@ Use this setup for several scripts on one trusted host. The listener and the job
 
 These steps use a single bot with no `HITL_BOT` selected. For independent bot identities, skip to [Multiple bots](#multiple-bots).
 
-[Install hitlgate](../README.md#install). Create a dedicated bot with @BotFather and press **Start** in its private chat. Run `hitl setup` or `hitl doctor --setup` from a trusted directory. The wizard hides your token and asks before saving to `.env.local`. Add `.env.local` and `data/` to your project’s `.gitignore`. Installing a package does not update your ignore rules.
+[Install hitlgate](../README.md#install). Create a dedicated bot with @BotFather and press **Start** in its private chat. Run `hitl setup` or `hitl doctor --setup` from a trusted directory. The wizard hides your token and asks before saving to `.env.local`. Add `.env`, `.env.local` and `data/` to your project’s `.gitignore`. Installing a package does not update your ignore rules.
 
 Use the same working directory and settings in every shell. The CLI reads process variables first, then `.env.local`, then `.env`. Set both paths in the listener and job shells. For a custom Telegram endpoint, export `HITL_API_BASE` directly in the process environment. The built-in env file loader ignores this setting to protect the bot token.
 
@@ -141,6 +141,13 @@ If a send times out after transmission, Telegram may already have displayed it. 
 
 For messages, photos and documents the client retries connection setup and pool failures, with at most three attempts total. A Telegram 429 can also be retried after the requested delay. Delays above 30 seconds are reported to the caller without an early retry. Read and write failures after a possible send stop immediately. This trades occasional manual recovery for fewer duplicate prompts.
 
+## Upgrade to 0.3.2
+
+- Stop old listeners first. Open each existing SQLite database with its original bot on first use. Earlier databases have no recorded bot identity. The Telegram channel saves the numeric ID and clears the unverified polling offset once. Requests and deduplication records stay intact. Use a separate database for a different bot. Rotating the same bot’s token preserves its offset.
+- If a previous prompt or context included AWS credentials, review Telegram history and audit files privately and rotate any exposed credentials. Masking is best effort. Keep secrets out of requests.
+- After `stop()` or context exit, create a fresh `Client` or `AsyncClient` before sending or polling again. For async functions, `@require_approval` runs the blocking gateway wait in a worker thread.
+- Blank database and audit settings use their default paths. A polling cursor read failure now surfaces during startup. Check the database path, locks and permissions before restarting.
+
 ## Upgrade from 0.2.0 to 0.3.0
 
 The `api` extra now installs only Uvicorn. Declare FastAPI or cryptography directly if your own code uses them. The unused `receipts` extra has been removed.
@@ -173,4 +180,6 @@ uv publish --dry-run
 
 The install check needs pip, venv, uv and access to the dependency index. It installs each artifact into fresh environments and checks CLI startup, version, setup help and local storage without contacting Telegram. To build with pip tooling instead, install `build` in a virtual environment and use `python -m build` in place of `uv build`.
 
-Review the archives for unexpected files and confirm the repository links point to the released code. The dry run does not verify ownership or reserve the name. Only when ready to publish, authenticate to PyPI and run `uv publish` on the same files. Keep credentials out of the repository. Verify the published version from a fresh environment with `python -m pip install "hitlgate==VERSION"` and `uvx --from "hitlgate==VERSION" hitl --version`, replacing `VERSION` with the release number.
+The **Quality** workflow runs the test suite on Linux (Python 3.11–3.14), macOS and Windows. It also scans tracked files for secrets and checks both package formats. Run it manually for a dry run. It has no publishing credentials.
+
+To release, publish a GitHub release from the reviewed commit with a tag matching the package version, such as `v0.3.1` for `0.3.1`. The **Release** workflow repeats the checks, verifies the tag against the installed packages and waits for approval in the `pypi` environment. Review the commit and artifacts before approving. The publishing job uses PyPI Trusted Publishing and uploads those same files. Verify with `uvx --from "hitlgate==VERSION" hitl --version` using the released version.

@@ -633,6 +633,17 @@ class Store:
 
     # -- meta ---------------------------------------------------------------
 
+    @_atomic
+    def bind_bot(self, bot_id: str) -> bool:
+        """Bind once under the SQLite write lock. Legacy offsets have no known owner."""
+        owner = self.get_meta("telegram_bot_id")
+        if owner is None:
+            self.set_meta("telegram_bot_id", bot_id)
+            with self._connection() as conn:
+                conn.execute("DELETE FROM meta WHERE key IN ('telegram_offset', 'telegram_offset_time')")
+            return True
+        return owner == bot_id
+
     def get_meta(self, key: str) -> str | None:
         with self._connection() as conn:
             row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()

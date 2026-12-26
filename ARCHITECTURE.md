@@ -113,7 +113,7 @@ app's back", which is the realistic failure.
 `updates` — the webhook/poll dedupe table: `(update_id primary key, at)`,
 pruned after seven days.
 
-`meta` stores the next polling offset and the time of the last processed update.
+`meta` stores the numeric Telegram bot ID, next polling offset and time of the last processed update. SQLite binds the ID atomically on first channel use and rejects another bot. The listener reads its cursor before starting the polling thread.
 
 Two unique indexes do real work:
 

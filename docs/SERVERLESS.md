@@ -181,7 +181,9 @@ class handler(Handler):  # noqa: N801 - Vercel looks for this name
     pass
 ```
 
-Set `HITL_DB=/tmp/hitl.sqlite` in the project environment. Vercel's filesystem is
+Register `https://your-deployment.example/api/telegram` for this file. The Vercel adapter accepts that path directly with the same secret checks as `/telegram/webhook`. The deployment selects the bot.
+
+Set `HITL_DB=/tmp/hitl.sqlite` and `HITL_AUDIT_LOG=/tmp/audit.jsonl` in the project environment. Vercel's filesystem is
 per-instance and ephemeral, so this is suitable for a demo or for a waiter that
 lives in the same warm instance. Do not treat it as an audit store.
 

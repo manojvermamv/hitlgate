@@ -10,7 +10,7 @@ Use Python 3.11 or newer. In an activated virtual environment, run `python -m pi
 
 ## First approval
 
-Create a bot with [@BotFather](https://t.me/BotFather), press **Start** in its chat and have your numeric Telegram user ID ready. In a trusted directory, exclude `.env.local` and `data/` from version control.
+Create a bot with [@BotFather](https://t.me/BotFather), press **Start** in its chat and have your numeric Telegram user ID ready. In a trusted directory, exclude `.env`, `.env.local` and `data/` from version control.
 
 ```sh
 hitl setup

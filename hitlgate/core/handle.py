@@ -211,7 +211,6 @@ def handle_text(
         return _result(
             request,
             "This request has expired.",
-            chat_text="This request has expired.",
             changed=True,
         )
 

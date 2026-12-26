@@ -190,3 +190,19 @@ def test_vercel_authenticated_body(webhook, settings, monkeypatch, body, expecte
     vercel.Handler.do_POST(handler)
     handler.rfile.read.assert_called_once_with(len(body))
     assert handler._send.call_args.args[0] == expected
+
+
+def test_vercel_file_route_checks_secret_and_accepts_update(webhook, settings, monkeypatch):
+    from unittest.mock import Mock
+    from hitlgate.serverless import vercel
+
+    monkeypatch.setattr(vercel, "_webhook", webhook)
+    body = b'{"update_id":12}'
+    headers = {SECRET_HEADER: settings.webhook_secret, "Content-Length": str(len(body))}
+    assert vercel.handle("POST", {}, body, "/api/telegram")[0] == 401
+    assert vercel.handle("POST", headers, body, "/api/telegram")[0] == 200
+    handler = Mock(path="/api/telegram", headers=headers)
+    handler.rfile.read.return_value = body
+    vercel.Handler.do_POST(handler)
+    assert handler._send.call_args.args[0] == 200
+    assert vercel.handle("POST", headers, body, "/api/other")[0] == 404

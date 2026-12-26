@@ -20,7 +20,7 @@ dist/
 # Upstream repos cloned for research/borrowing
 repos/
 
-# Local overrides. The tracked .env holds placeholders only; put real values
-# here (or in the environment), never in .env.
-.env.local
-.env.*.local
+# Local settings and secrets
+.env
+.env.*
+!.env.example

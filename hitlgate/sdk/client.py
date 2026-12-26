@@ -65,7 +65,12 @@ class Client:
 
     # -- lifecycle ----------------------------------------------------------
 
+    def _ensure_open(self) -> None:
+        if self._stop.is_set():
+            raise RuntimeError("Client is closed. Create a new client after stop().")
+
     def start(self) -> Client:
+        self._ensure_open()
         if self._threads:
             return self
         name = self.settings.bot_name
@@ -76,9 +81,10 @@ class Client:
                 resources.enter_context(exclusive(self.settings.db_path.parent / "polling.lock"))
                 if hasattr(self.transport, "check_polling"):
                     self.transport.check_polling()
-            self._stop.clear()
+            prepare = getattr(self.transport, "prepare_polling", None)
+            run = prepare() if prepare else self.transport.run_forever
             owner = resources.pop_all()
-            poll = threading.Thread(target=self._poll, args=(owner,), daemon=True,
+            poll = threading.Thread(target=self._poll, args=(owner, run), daemon=True,
                                     name=f"hitlgate-poll-{name or 'default'}")
             try:
                 poll.start()
@@ -91,9 +97,9 @@ class Client:
         self._threads.append(reap)
         return self
 
-    def _poll(self, owner: ExitStack) -> None:
+    def _poll(self, owner: ExitStack, run) -> None:
         with owner:
-            self.transport.run_forever(self._stop)
+            run(self._stop)
 
     def _reap(self) -> None:
         while not self._stop.wait(REAP_INTERVAL):
@@ -128,18 +134,22 @@ class Client:
         options: Sequence[Option] | Sequence[str] | None = None,
         **kwargs: Any,
     ) -> Decision:
+        self._ensure_open()
         return self.gateway.ask(prompt, options, **kwargs)
 
     def ask_text(self, prompt: str, **kwargs: Any) -> Decision:
         """Ask for a typed answer; read ``decision.value``."""
+        self._ensure_open()
         return self.gateway.ask_text(prompt, **kwargs)
 
     def submit(self, prompt: str, options: Any = None, **kwargs: Any) -> Request:
         """Deliver without blocking (serverless: decide in a later invocation)."""
+        self._ensure_open()
         return self.gateway.submit(prompt, options, **kwargs)
 
     def wait_for(self, request_id: str, timeout: float | None = None) -> Decision:
         """Block on a submitted request from this or another process."""
+        self._ensure_open()
         return self.gateway.wait_for(request_id, timeout)
 
     def send_message(
@@ -148,6 +158,7 @@ class Client:
         chat_id: int | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
+        self._ensure_open()
         self.gateway.send_message(text, chat_id, buttons)
 
     def send_photo(
@@ -157,6 +168,7 @@ class Client:
         chat_id: int | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
+        self._ensure_open()
         self.gateway.send_photo(photo, caption, chat_id, buttons)
 
     def send_document(
@@ -166,6 +178,7 @@ class Client:
         chat_id: int | None = None,
         buttons: Sequence[Option] | Sequence[Sequence[Option]] | None = None,
     ) -> None:
+        self._ensure_open()
         self.gateway.send_document(document, caption, chat_id, buttons)
 
     def request_approval(
@@ -174,7 +187,7 @@ class Client:
         options: Sequence[Option] | Sequence[str] | None = None,
         **kwargs: Any,
     ) -> Decision:
-        return self.gateway.ask(prompt, options, **kwargs)
+        return self.ask(prompt, options, **kwargs)
 
     def ask_human(
         self,
@@ -182,7 +195,7 @@ class Client:
         options: Sequence[Option] | Sequence[str] | None = None,
         **kwargs: Any,
     ) -> Decision:
-        return self.gateway.ask(prompt, options, **kwargs)
+        return self.ask(prompt, options, **kwargs)
 
     def get(self, request_id: str) -> Request | None:
         return self.gateway.get(request_id)
@@ -191,9 +204,11 @@ class Client:
         return self.gateway.pending(source)
 
     def cancel(self, request_id: str) -> Request | None:
+        self._ensure_open()
         return self.gateway.cancel(request_id)
 
     def record_outcome(self, request_id: str, outcome: dict[str, Any]) -> None:
+        self._ensure_open()
         self.gateway.record_outcome(request_id, outcome)
 
     @staticmethod
@@ -221,6 +236,7 @@ class AsyncClient:
 
     async def stop(self) -> None:
         await asyncio.to_thread(self._client.stop)
+        self._started = False
 
     async def __aenter__(self) -> Self:
         return await self.start()

@@ -1,9 +1,6 @@
 """Refuse to commit a real credential.
 
-``.env`` is tracked on purpose so a fresh clone has a complete list of the
-settings it needs, which means the file is also one careless paste away from
-publishing a bot token. This scan runs from the ``pre-commit`` hook and can be
-run by hand:
+Run from the pre-commit hook or by hand:
 
     python scripts/check_secrets.py            # staged files
     python scripts/check_secrets.py --all      # tracked files on disk
@@ -164,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     for problem in problems:
         print(f"  {problem}", file=sys.stderr)
     print(
-        "\nKeep placeholders in .env and put real values in .env.local or the "
+        "\nKeep placeholders in .env.example and put real values in .env.local or the "
         "environment.\nOverride once with: git commit --no-verify",
         file=sys.stderr,
     )

@@ -1,6 +1,6 @@
 """Manual end-to-end with a real bot. Not part of the test suite.
 
-    cp .env.sample .env.local      # TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS = your id
+    cp .env.example .env.local      # TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS = your id
     python examples/manual_e2e.py
 
 It checks the five things a remote approval channel must get right:

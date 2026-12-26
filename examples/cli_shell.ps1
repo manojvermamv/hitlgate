@@ -1,6 +1,6 @@
 # CLI in a PowerShell script: gate a deploy on a human, fail closed on timeout.
 #
-#   Copy-Item .env.sample .env.local    # fill TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS
+#   Copy-Item .env.example .env.local    # fill TELEGRAM_BOT_TOKEN + HITL_ALLOWED_USERS
 #   .\examples\cli_shell.ps1 staging
 #
 # Exit codes: 0 approved, 3 denied, 4 timed out, 5 cancelled, 2 config error.

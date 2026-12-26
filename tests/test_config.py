@@ -72,3 +72,12 @@ def test_project_env_cannot_select_api_destination(tmp_path, monkeypatch):
     assert "HITL_API_BASE" not in os.environ
     monkeypatch.setenv("HITL_API_BASE", "https://trusted.invalid")
     assert build_settings(args).api_base == "https://trusted.invalid"
+
+
+def test_blank_storage_uses_local_defaults():
+    from pathlib import Path
+    from hitlgate import Settings
+
+    settings = Settings.from_env({"HITL_DB": "", "HITL_AUDIT_LOG": ""})
+    assert settings.db_path == Path("data/hitl.sqlite")
+    assert settings.audit_path == Path("data/audit.jsonl")

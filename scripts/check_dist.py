@@ -51,4 +51,8 @@ if __name__ == "__main__":
     versions = {check(file, installer) for installer in ("pip", "uv") for file in wheels + sources}
     if len(versions) != 1:
         sys.exit("Release versions differ")
-    print(f"All installs passed for hitlgate {versions.pop()}")
+    version = versions.pop()
+    tag = os.environ.get("RELEASE_TAG")
+    if tag and tag != f"v{version}":
+        sys.exit(f"Release tag {tag} does not match installed version {version}")
+    print(f"All installs passed for hitlgate {version}")

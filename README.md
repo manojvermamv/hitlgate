@@ -119,7 +119,7 @@ Polling, webhook, Lambda, Vercel and ASGI all call the same `handle_update()`.
 
 Use Python 3.11 or newer. From a source checkout, run `python -m pip install .` in a virtual environment or `uv sync` and use `uv run hitl`.
 
-After the first PyPI release, choose one installation method.
+Choose one installation method from PyPI.
 
 | Use case | Install | Verify |
 |---|---|---|
@@ -129,7 +129,7 @@ After the first PyPI release, choose one installation method.
 
 Run `hitl doctor --mode local` to check storage without Telegram. In a uv project, prefix CLI commands with `uv run`. For Python imports, install in your project environment.
 
-Create a bot with [@BotFather](https://t.me/BotFather), press **Start** in its chat and get your numeric ID from [@userinfobot](https://t.me/userinfobot). In a trusted directory, exclude `.env.local` and `data/` from version control. Run `hitl setup` for one bot or configure [named profiles](docs/OPERATIONS.md#multiple-bots).
+Create a bot with [@BotFather](https://t.me/BotFather), press **Start** in its chat and get your numeric ID from [@userinfobot](https://t.me/userinfobot). In a trusted directory, exclude `.env`, `.env.local` and `data/` from version control. Run `hitl setup` for one bot, copy [`.env.example`](.env.example) to `.env.local` for manual setup, or configure [named profiles](docs/OPERATIONS.md#multiple-bots).
 
 ---
 
@@ -441,7 +441,7 @@ Without a profile, the CLI checks the environment, then `.env.local`, then `.env
 | `HITL_CONFIRM_WINDOW` | `120` | Seconds allowed between the two presses of a `confirm=True` option |
 | `HITL_WEBHOOK_SECRET` | derived from `HITL_SECRET` | Secret Telegram echoes in `X-Telegram-Bot-Api-Secret-Token` |
 | `HITL_PUBLIC_URL` | — | Default `https://` URL for `hitl telegram mode webhook` |
-| `HITL_POLL_TIMEOUT` | `25` | `getUpdates` long-poll seconds |
+| `HITL_POLL_TIMEOUT` | `25` | Listener long-poll seconds. Standalone `hitl ask` caps each poll at one second. |
 | `HITL_API_BASE` | `https://api.telegram.org` | Export in the process environment. Project env files cannot set the API destination. |
 | `HITL_LOG_LEVEL` | `info` | `debug`, `info`, `warning` |
 

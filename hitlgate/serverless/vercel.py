@@ -22,6 +22,10 @@ from .asgi import HEALTH_PATH, MAX_BODY, build_webhook, webhook_paths
 _webhook = None
 
 
+def _paths(webhook):
+    return ("/api/telegram", *webhook_paths(webhook))
+
+
 def _service():
     global _webhook
     if _webhook is None:
@@ -43,7 +47,7 @@ def handle(
         if clean is not None and clean != HEALTH_PATH.rstrip("/"):
             return 404, json.dumps({"error": "not found"})
         return 200, json.dumps({"ok": True})
-    if clean is not None and clean not in webhook_paths(webhook):
+    if clean is not None and clean not in _paths(webhook):
         return 404, json.dumps({"error": "not found"})
     if method != "POST":
         return 405, json.dumps({"error": "method not allowed"})
@@ -67,7 +71,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         webhook = _service()
-        if self.path.rstrip("/") not in webhook_paths(webhook):
+        if self.path.rstrip("/") not in _paths(webhook):
             self._send(404, {"error": "not found"})
             return
         headers = {k.lower(): v for k, v in self.headers.items()}

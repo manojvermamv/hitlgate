@@ -22,12 +22,17 @@ OFFSET_TIME_KEY = "telegram_offset_time"
 OFFSET_TTL = 6 * 86400
 
 
-def poll_forever(channel, stop) -> None:
+def polling_position(store) -> tuple[int | None, float]:
+    raw_offset = store.get_meta(OFFSET_KEY)
+    offset = int(raw_offset) if raw_offset else None
+    last_update = float(store.get_meta(OFFSET_TIME_KEY) or 0)
+    return offset, last_update
+
+
+def poll_forever(channel, stop, position=None) -> None:
     """Block until ``stop`` is set, feeding every update to ``channel``."""
     name = getattr(channel.settings, "bot_name", "") or "default"
-    raw_offset = channel.store.get_meta(OFFSET_KEY)
-    offset = int(raw_offset) if raw_offset else None
-    last_update = float(channel.store.get_meta(OFFSET_TIME_KEY) or 0)
+    offset, last_update = position or polling_position(channel.store)
     backoff = 1.0
 
     while not stop.is_set():

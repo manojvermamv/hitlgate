@@ -17,7 +17,7 @@ commit and licence.
 - `core/jcs.py` — copied whole (RFC 8785 canonicalizer, 153 lines). Used to
   fingerprint an action so the same request canonicalises identically on every
   machine.
-- `core/sanitize.py` — copied whole (credential masking, 43 lines).
+- `core/sanitize.py` — adapted to mask credential assignments and preserve descriptive approval targets.
 - `core/logs.py` — only `TokenRedactingFilter` is copied. `setup_secure_logging`
   was rewritten into `install_redaction(...loggers)`, which attaches the filter
   to named loggers instead of reconfiguring the root logger behind the caller's

@@ -20,7 +20,7 @@ from ...core.handle import (
 )
 from ...core.models import Decision, Option, Request
 from ...core.render import chunk
-from ...core.store import StoreProtocol
+from ...core.store import Store, StoreProtocol
 from ...core.tokens import token_hash
 from ..base import Capabilities, ChannelError
 from .api import BotApi
@@ -53,6 +53,9 @@ class TelegramChannel:
         audit: AuditLog | None = None,
     ) -> None:
         settings.require_telegram()
+        if isinstance(store, Store) and not store.bind_bot(settings.bot_token.partition(":")[0]):
+            raise ConfigError("Database belongs to a different Telegram bot. "
+                              "Use a separate HITL_DB or a named profile.")
         self.settings = settings
         self.store = store
         self.api = api or BotApi(settings)
@@ -141,6 +144,13 @@ class TelegramChannel:
         if target is None:
             raise ChannelError("no chat to send to: set HITL_CHAT_ID or HITL_ALLOWED_USERS")
         return int(target)
+
+    def prepare_polling(self):
+        """Read the cursor on the caller thread so startup failures propagate."""
+        from functools import partial
+        from .polling import poll_forever, polling_position
+
+        return partial(poll_forever, self, position=polling_position(self.store))
 
     def run_forever(self, stop: threading.Event) -> None:
         from .polling import poll_forever

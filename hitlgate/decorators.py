@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 from collections.abc import Callable, Sequence
@@ -39,15 +40,14 @@ def require_approval(
     source: str = "decorator",
     context_from: Callable[..., dict[str, Any]] | None = None,
 ) -> Callable[[F], F]:
-    """Block on a human decision before running the wrapped function.
+    """Wait for approval before running a sync or async function.
 
     ``prompt`` may use ``{arg}`` style formatting from positional or keyword arguments.
     A missing field stops the call before an incomplete prompt can be sent.
     """
 
     def decorator(func: F) -> F:
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
+        def prepare(*args: Any, **kwargs: Any):
             bound = inspect.signature(func).bind(*args, **kwargs)
             bound.apply_defaults()
             text = prompt.format(*args, **bound.arguments)
@@ -56,11 +56,24 @@ def require_approval(
                 if context_from
                 else {"function": func.__name__}
             )
-            decision = gateway.ask(
-                text, options, timeout=timeout, source=source, context=context
-            )
+            return text, context
+
+        def approve(text: str, context: dict[str, Any]) -> None:
+            decision = gateway.ask(text, options, timeout=timeout, source=source, context=context)
             if not decision.approved:
                 raise ApprovalDenied(decision)
+
+        if inspect.iscoroutinefunction(func):
+            @functools.wraps(func)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                await asyncio.to_thread(approve, *prepare(*args, **kwargs))
+                return await func(*args, **kwargs)
+
+            return async_wrapper  # type: ignore[return-value]
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            approve(*prepare(*args, **kwargs))
             return func(*args, **kwargs)
 
         return wrapper  # type: ignore[return-value]

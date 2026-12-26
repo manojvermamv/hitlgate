@@ -67,3 +67,22 @@ def test_child_logger_records_are_redacted_via_root_handler() -> None:
 
     assert "AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQ" not in stream.getvalue()
     assert "REDACTED_TOKEN" in stream.getvalue()
+
+
+def test_aws_secrets_masked_without_hiding_the_target(gateway):
+    from hitlgate.core.sanitize import sanitize_value
+
+    secret = "synthetic" + "X" * 31
+    for suffix in ("", " next"):
+        text = sanitize_value(f"AWS_SECRET_ACCESS_KEY={secret}{suffix}")
+        assert text == "AWS_SECRET_ACCESS_KEY=***REDACTED***" + suffix
+    assert secret not in sanitize_value("API-Key: " + secret)
+    assert secret not in sanitize_value("api-key " + secret)
+    for label in ("--api-key ", "API_KEY ", "api-key=", "AWS_SESSION_TOKEN: "):
+        assert "private" not in sanitize_value(label + "private")
+    gateway.submit(f"Delete the api-key billing-prod now? AWS_SECRET_ACCESS_KEY={secret}",
+                   context={"credentials": {"AWS_SECRET_ACCESS_KEY": secret}})
+    gateway.audit.write("test", "sample", credentials={"AWS_SECRET_ACCESS_KEY": secret})
+    for output in (gateway.transport.last().text, gateway.settings.audit_path.read_text()):
+        assert secret not in output
+        assert "api-key billing-prod now?" in output

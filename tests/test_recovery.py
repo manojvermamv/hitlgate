@@ -265,3 +265,111 @@ def test_poll_skips_missing_update_id_before_valid_press(settings):
     poll_forever(TelegramChannel(settings, store, api=api), stop)
     assert store.get(req.id).decision.option == "deny"
     assert store.get_meta(OFFSET_KEY) == "11"
+
+
+def test_sqlite_bot_binding_and_rotation(settings):
+    from dataclasses import replace
+    from hitlgate import ConfigError
+
+    store = Store(settings.db_path)
+    store.set_meta(OFFSET_KEY, "900001")
+    TelegramChannel(settings, store, api=RecordingApi())
+    assert not store.get_meta(OFFSET_KEY)
+    store.set_meta(OFFSET_KEY, "501")
+    bot_id = settings.bot_token.partition(":")[0]
+    rotated = replace(settings, bot_token=bot_id + ":" + "x" * 35)
+    TelegramChannel(rotated, Store(settings.db_path), api=RecordingApi())
+    other = replace(settings, bot_token="654321:" + "x" * 35)
+    with pytest.raises(ConfigError, match="different Telegram bot"):
+        TelegramChannel(other, Store(settings.db_path), api=RecordingApi())
+    assert store.get_meta(OFFSET_KEY) == "501"
+
+
+def test_async_decorator_offloads_only_approval():
+    import asyncio
+    import threading
+    from hitlgate import ApprovalDenied
+
+    async def run():
+        loop_thread = threading.get_ident()
+        calls = []
+
+        def ask(*args, **kwargs):
+            assert threading.get_ident() != loop_thread
+            return Decision(Status.RESOLVED, option=choice)
+
+        @require_approval(Mock(ask=ask), "Deploy {target}?")
+        async def deploy(target="test"):
+            calls.append(threading.get_ident())
+            return target
+
+        choice = "deny"
+        with pytest.raises(ApprovalDenied):
+            await deploy()
+        choice = "approve"
+        assert await deploy() == "test"
+        assert calls == [loop_thread]
+
+    asyncio.run(run())
+
+
+def test_listener_metadata_error_reaches_caller(settings):
+    import sqlite3
+    from hitlgate import Client
+
+    client = Client(settings, start=False)
+    try:
+        with patch.object(client.store, "get_meta", side_effect=sqlite3.OperationalError("locked")):
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                client.start()
+        assert not client._threads
+    finally:
+        client.stop()
+
+
+def test_standalone_ask_limits_poll_timeout(settings):
+    from hitlgate.cli import _ask, _parser
+
+    with patch("hitlgate.cli.Client") as factory:
+        client = factory.return_value
+        client.submit.return_value.status = Status.OPEN
+        client.wait_for.return_value = Decision(Status.RESOLVED, option="approve")
+        with patch("hitlgate.cli._waiting"):
+            assert _ask(_parser().parse_args(["ask", "Approve?"]), settings) == 0
+        assert factory.call_args.args[0].poll_timeout == 1
+        assert settings.poll_timeout == 25
+
+
+def test_late_reply_gets_one_notification(settings):
+    from test_update_handler import reply_update
+
+    store = Store(settings.db_path)
+    api = RecordingApi()
+    make_store_request(store, input_type="text", options=(), expires_at=1)
+    hook = TelegramWebhook(TelegramChannel(settings, store, api=api))
+    assert hook.handle(reply_update("late"))[0] == 200
+    assert [m["text"] for m in api.messages] == ["This request has expired."]
+
+
+def test_stopped_clients_reject_reuse_without_sending(settings):
+    import asyncio
+    from hitlgate import AsyncClient, Client
+
+    client = Client(settings, start=False)
+    client.stop()
+    client.stop()
+    with pytest.raises(RuntimeError, match="closed"):
+        client.submit("Deploy?")
+    assert not client.pending()
+
+    async def run():
+        client = AsyncClient(settings)
+        with patch.object(client._client.transport.api, "get_updates", return_value=[]):
+            await client.start()
+            await client.stop()
+            with pytest.raises(RuntimeError, match="closed"):
+                await client.ask("Deploy?")
+            with pytest.raises(RuntimeError, match="closed"):
+                await client.start()
+
+    asyncio.run(run())
